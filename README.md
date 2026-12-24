@@ -30,6 +30,19 @@ open http://localhost:8090/
 rebar3 eunit
 ```
 
+## Docker (nginx + backend)
+
+```sh
+cp .env.example .env        # set RADMON_ADMIN_TOKEN
+docker compose up -d --build
+open http://<host>:8110/    # the map; /embed.html, /embed.js, /api/... behind the same nginx
+```
+
+- `web` (nginx) serves the map and the embed loader as static files and proxies `/api/` to `backend`. It is the only published port (`RADMON_HTTP_PORT`, default 8110).
+- `backend` is the Erlang release. It isn't published, and its data (station history, points) lives in the `radmon-data` volume.
+- The stack uses an explicit subnet (`RADMON_SUBNET`, default 10.231.20.0/24), because this host's default Docker address pools are exhausted.
+- The basemap is OpenStreetMap's standard tiles, which are fine for a preview. For production, pass your own tile server with `?tiles=https://…/{z}/{x}/{y}.png`.
+
 ## API
 
 | | |

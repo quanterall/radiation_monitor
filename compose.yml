@@ -1,0 +1,37 @@
+# Radiation monitor: nginx (map + /api proxy) in front of the Erlang backend.
+#   cp .env.example .env   # set RADMON_ADMIN_TOKEN
+#   docker compose up -d --build
+#   open http://<host>:${RADMON_HTTP_PORT:-8110}/
+name: radiation-monitor
+
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    environment:
+      RADMON_ADMIN_TOKEN: ${RADMON_ADMIN_TOKEN:-}
+    volumes:
+      - radmon-data:/data
+    restart: unless-stopped
+
+  web:
+    build:
+      context: .
+      dockerfile: docker/nginx.Dockerfile
+    ports:
+      - "${RADMON_HTTP_PORT:-8110}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  radmon-data:
+
+# An explicit subnet: this host's default Docker address pools are exhausted.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: ${RADMON_SUBNET:-10.231.20.0/24}

@@ -3,7 +3,11 @@
 -export([data_dir/0, http_port/0, admin_token/0, frame_ancestors/0,
          region/0, in_region/2, model/1]).
 
-data_dir() -> application:get_env(radmon, data_dir, "data").
+data_dir() ->
+    case os:getenv("RADMON_DATA_DIR") of
+        false -> application:get_env(radmon, data_dir, "data");
+        D     -> D
+    end.
 
 http_port() ->
     case os:getenv("RADMON_PORT") of
@@ -11,9 +15,10 @@ http_port() ->
         P     -> list_to_integer(P)
     end.
 
+%% An empty token is no token: writes are refused, never open.
 admin_token() ->
     case os:getenv("RADMON_ADMIN_TOKEN") of
-        false -> case application:get_env(radmon, admin_token, undefined) of
+        V when V =:= false; V =:= "" -> case application:get_env(radmon, admin_token, undefined) of
                      undefined -> undefined;
                      T         -> iolist_to_binary(T)
                  end;

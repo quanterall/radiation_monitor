@@ -26,6 +26,9 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 8px;vertical-align:-1px}
 .lv{font-weight:600}
 svg text{fill:var(--muted);font-size:10px}
+.basemap{filter:saturate(.35) brightness(1.04)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .basemap{filter:invert(1) hue-rotate(180deg) brightness(.85) saturate(.3)}}
+:root[data-theme="dark"] .basemap{filter:invert(1) hue-rotate(180deg) brightness(.85) saturate(.3)}
 .embed #legend{display:none}
 @media (max-width:600px){#top{left:10px;top:56px}#top h1{display:none}}
 </style>
@@ -63,8 +66,11 @@ const dark = () => document.documentElement.dataset.theme === 'dark' ||
 
 const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
   .setView([+qs.get('lat') || 45, +qs.get('lng') || 15], +qs.get('zoom') || 4);
-L.tileLayer(`https://{s}.basemaps.cartocdn.com/${dark() ? 'dark_all' : 'light_all'}/{z}/{x}/{y}{r}.png`,
-  {attribution: '© OpenStreetMap, © CARTO · data: BfS, Safecast, Radmon.org, Open-Meteo', maxZoom: 12}).addTo(map);
+// Basemap: OpenStreetMap's standard tiles (no key; their policy allows light use like a preview).
+// Production should pass its own tile server: ?tiles=https://tiles.example/{z}/{x}/{y}.png
+L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · data: BfS, Radmon.org, Open-Meteo',
+   maxZoom: 12, className: 'basemap'}).addTo(map);
 
 const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerGroup(), plume: L.layerGroup()};
 const want = (qs.get('layers') || 'stations,wind,points').split(',');

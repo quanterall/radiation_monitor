@@ -1,0 +1,6 @@
+_build
+data
+.git
+*.dump
+rebar3.crashdump
+.env

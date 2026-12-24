@@ -75,7 +75,7 @@ handle_info(refresh, S) ->
     {noreply, S};
 handle_info({fetched, {ok, Field}}, S) ->
     persistent_term:put(?PT_KEY, Field),
-    logger:info("[wind] forecast updated: ~b points × ~b hours",
+    logger:info("[wind] forecast updated: ~b points x ~b hours",
                 [tuple_size(element(1, maps:get(data, Field))), tuple_size(maps:get(times, Field))]),
     radmon_plume:wind_updated(),
     erlang:send_after(?REFRESH_MS, self(), refresh),
