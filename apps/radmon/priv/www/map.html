@@ -235,7 +235,7 @@ const particles = (() => {
   pane.style.zIndex = 350; pane.style.pointerEvents = 'none';
   const canvas = L.DomUtil.create('canvas', '', pane);
   const ctx = canvas.getContext('2d');
-  const MAX_AGE = 110, FADE = 0.94;
+  const MAX_AGE = 140, FADE = 0.965;
   let ps = [], on = !reducedMotion && want.includes('wind'), raf = 0, moving = false, w = 0, h = 0;
   const seed = () => ({x: Math.random() * w, y: Math.random() * h, age: Math.random() * MAX_AGE | 0});
   function reset() {
@@ -247,7 +247,7 @@ const particles = (() => {
     L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
     ps = Array.from({length: Math.min(5000, Math.round(w * h / 260))}, seed);
   }
-  const buckets = [[0, .30], [5, .55], [10, .8], [17, 1]];       // m/s → trail opacity
+  const buckets = [[0, .5], [5, .7], [10, .85], [17, 1]];       // m/s → trail opacity
   const T_BINS = Array.from({length: 27}, (_, i) => -25 + i * 2.5); // °C bins for temperature colour
   function frame() {
     raf = requestAnimationFrame(frame);
@@ -270,7 +270,7 @@ const particles = (() => {
       p.x = nx; p.y = ny;
       if (nx < 0 || ny < 0 || nx > w || ny > h) Object.assign(p, seed(), {age: 0});
     }
-    ctx.lineWidth = byTemp ? 1.5 : 1.2; ctx.lineCap = 'round';
+    ctx.lineWidth = byTemp ? 1.7 : 1.5; ctx.lineCap = 'round';
     if (byTemp) paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${tempColor(T_BINS[i])},.9)`; ctx.stroke(path); });
     else paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${css('--wind')},${buckets[i][1]})`; ctx.stroke(path); });
   }
@@ -396,6 +396,13 @@ slider.oninput = () => {
   if (d.style.display === 'block') { const f = forecasts.find(x => x.id === d._f); if (f) showDetail(f); }
 };
 
+async function retryWind() {
+  try {
+    await loadWind();
+    document.getElementById('status').textContent = document.getElementById('status').textContent.replace(' · wind forecast unavailable, retrying', '');
+  } catch (e) { setTimeout(retryWind, 30000); }
+}
+
 async function refresh() {
   const st = document.getElementById('status');
   try {
@@ -406,7 +413,8 @@ async function refresh() {
     if (forecasts[0]) times = forecasts[0].hours.map(h => h.t);
     slider.max = Math.max(0, times.length - 1);
     if (!slider.dataset.init) { hourIdx = Math.max(0, times.findIndex(t => t >= now - 3600)); slider.value = hourIdx; slider.dataset.init = 1; slider.oninput(); }
-    st.textContent = `${n} stations` + (windOk ? '' : ' · wind forecast unavailable');
+    st.textContent = `${n} stations` + (windOk ? '' : ' · wind forecast unavailable, retrying');
+    if (!windOk) setTimeout(retryWind, 30000);
     const focus = qs.get('point'); if (focus) { const f = forecasts.find(x => x.id === focus); if (f) showDetail(f); }
   } catch (e) { st.textContent = 'data unavailable'; }
 }
