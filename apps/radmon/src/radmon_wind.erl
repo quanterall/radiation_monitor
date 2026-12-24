@@ -192,8 +192,11 @@ load(Part) ->
 %% The field everyone reads: Europe, with the world (continued by EC46) under `world`.
 publish(#{europe := undefined}) -> ok;
 publish(#{europe := E, world := W, ext := Ext}) ->
-    Field = case W of
-                undefined -> E#{extended_from => null};
+    Field = case {W, Ext} of
+                {undefined, undefined} -> E#{extended_from => null};
+                %% no hemisphere forecast yet (rate limit, first start): EC46 alone meanwhile
+                {undefined, _} -> World = ext_only(Ext),
+                                  E#{world => World, extended_from => maps:get(extended_from, World)};
                 _ -> World = compose(W, Ext),
                      E#{world => World, extended_from => maps:get(extended_from, World)}
             end,
@@ -375,6 +378,17 @@ compose(#{lats := Lats, lons := Lons, times := FTs, data := FD} = Fc, #{times :=
                 data := list_to_tuple(tuple_to_list(FD) ++ Rows),
                 extended_from => FLast + 3600}
     end.
+
+%% The hemisphere from EC46 alone, hourly from its first step: its 10 m wind times 1.3 for the
+%% transport wind (no forecast to scale it against yet). Marked as extended range throughout.
+ext_only(#{times := ETs, cols := Cols}) ->
+    #{lats := Lats, lons := Lons} = grid(ext),
+    ETup = list_to_tuple(ETs), NP = tuple_size(Cols),
+    Hours = lists:seq(hd(ETs), lists:last(ETs), 3600),
+    Factor = list_to_tuple(lists:duplicate(NP, 1.3)),
+    #{format => 2, lats => list_to_tuple(Lats), lons => list_to_tuple(Lons), times => list_to_tuple(Hours),
+      data => list_to_tuple([ext_row(T, ETup, Cols, Factor, NP) || T <- Hours]),
+      fetched_at => erlang:system_time(second), extended_from => hd(Hours)}.
 
 ext_row(T, ETup, Cols, Factor, NP) ->
     {K0, K1, F} = reg(element(1, ETup), element(2, ETup) - element(1, ETup), tuple_size(ETup), T),

@@ -113,6 +113,7 @@ svg text{fill:var(--muted);font-size:10px}
       <option value="speed">by speed</option><option value="temp">by temperature</option>
     </select></label>
   </span>
+  <label class="meta">view <select id="view"><option value="europe">Europe</option><option value="hemi">Northern Hemisphere</option></select></label>
   <label class="meta">map <select id="basemap"><option value="map">streets</option><option value="sat">satellite</option><option value="today">satellite + clouds</option></select></label>
   <button id="simBtn" class="btn" type="button">Simulate release</button>
   <span id="status" class="meta"></span>
@@ -205,7 +206,7 @@ const level = u => u > 10 ? 'critical' : u > 1 ? 'high' : u > 0.5 ? 'elevated' :
 const dark = () => document.documentElement.dataset.theme === 'dark' ||
   (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
 
-const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
+const map = L.map('map', {preferCanvas: true, zoomControl: !embed, minZoom: 2, worldCopyJump: true})
   .setView([+qs.get('lat') || 42, +qs.get('lng') || 20], +qs.get('zoom') || 4);
 window.radmonMap = map;     // for host pages (and tests): the Leaflet map
 // Basemaps. Streets: OpenStreetMap's standard tiles (no key; light use; production passes its
@@ -234,6 +235,11 @@ function setBasemap(k) {
   try { localStorage.setItem('radmon.basemap', k); } catch (e) {}
   const sel = document.getElementById('basemap'); if (sel) sel.value = k;
 }
+// View: Europe as usual, or the whole Northern Hemisphere (where the wind data reaches).
+document.getElementById('view').onchange = e => {
+  if (e.target.value === 'hemi') map.fitBounds([[5, -170], [80, 175]]);
+  else map.setView([42, 20], 4);
+};
 setBasemap(qs.get('basemap') || (() => { try { return localStorage.getItem('radmon.basemap'); } catch (e) { return null; } })() || 'map');
 document.getElementById('basemap').onchange = e => setBasemap(e.target.value);
 
