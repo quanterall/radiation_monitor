@@ -12,12 +12,15 @@
 %%%   losses      decay e^(-λ dt); inside the layer, dry deposition 1 - e^(-v_d dt / H);
 %%%               under rain, washout 1 - e^(-Λ(P) dt); deposited activity goes to the ground
 %%%               cell under the particle and decays there
+%%% Domain: a particle that crosses the weather grid's edge leaves the simulation (there is no
+%%% wind for it beyond); its activity is counted as left_bq, decaying like the rest.
 %%% Release: the particles leave the source evenly over the release duration, each carrying
 %%% Q / particles-per-member, starting at the release height.
 %%%
 %%% Frames every 3 h on a 0.5° grid: ground-level air concentration (Bq/m^3, the activity of
 %%% the particles in the layer over the cell's area × layer depth) and ground deposition
-%%% (Bq/m^2). Every random number comes from the task's seeded pq_sde stream (three normals a
+%%% (Bq/m^2), and a sample of particle positions (near the ground or aloft) to draw.
+%%% Every random number comes from the task's seeded pq_sde stream (three normals a
 %%% particle a step: two for the walk, one made uniform through its CDF for the height in the
 %%% layer), so a task always gives the same result.
 -module(radmon_sim_task).
@@ -33,6 +36,7 @@
 -define(CELL, 0.5).
 -define(LAT0, 12.0).
 -define(LNG0, -30.0).
+-define(SAMPLE, 100).          %% particles a task shows per frame
 
 run({Field, Spec, {SpeedF, DirOff}, Seed, N, PerMember}, _Ctx) ->
     #{lat := SLat, lng := SLng, t0 := T0, hours := Hours, release_s := RelS,
@@ -54,7 +58,9 @@ run({Field, Spec, {SpeedF, DirOff}, Seed, N, PerMember}, _Ctx) ->
     %% particle: {ReleaseT, Lat, Lng, Z, Activity (Bq), Released}
     Ps = [{T0 + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
     TEnd = T0 + Hours * 3600,
-    St = #{ps => Ps, ground => #{}, rand => Rand0, frames => [], t => T0},
+    #{lats := Lats, lons := Lons} = Field,
+    Box = {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)},
+    St = #{ps => Ps, ground => #{}, rand => Rand0, frames => [], t => T0, left => 0.0, box => Box},
     #{frames := Frames} = steps(St, T0, TEnd, F, Wind, {Lambda, Vd, Wash}),
     lists:reverse(Frames).
 
@@ -68,16 +74,19 @@ steps(#{t := T} = St, T0, TEnd, F, Wind, Phys) ->
         false -> steps(step(St1, F, Wind, Phys), T0, TEnd, F, Wind, Phys)
     end.
 
-step(#{t := T, ps := Ps, ground := G, rand := Rd} = St, F, Wind, {Lambda, Vd, Wash}) ->
+step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, LaMax, LoMin, LoMax}} = St,
+     F, Wind, {Lambda, Vd, Wash}) ->
     T1 = T + ?DT,
     Sun = radmon_dispersion:sun(T),
     Decay = math:exp(-Lambda * ?DT),
     Sq = math:sqrt(2 * ?KH) / ?M_PER_DEG,                       %% degrees per sqrt(s)
     B = fun(_, [La0, _]) -> [Sq, Sq / max(0.01, math:cos(La0 * ?DEG))] end,
-    {Ps1, G1, Rd1} = lists:foldl(fun
-        ({Tr, _, _, _, _, _} = P, {Acc, Ga, Ra}) when Tr > T1 -> {[P | Acc], Ga, Ra};
-        ({_, _, _, _, M, _}, {Acc, Ga, Ra}) when M =< 0.0 -> {Acc, Ga, Ra};
-        ({Tr, La, Lo, Z, M, _}, {Acc, Ga, Ra}) ->
+    {Ps1, G1, Rd1, Out} = lists:foldl(fun
+        ({Tr, _, _, _, _, _} = P, {Acc, Ga, Ra, O}) when Tr > T1 -> {[P | Acc], Ga, Ra, O};
+        ({_, _, _, _, M, _}, {Acc, Ga, Ra, O}) when M =< 0.0 -> {Acc, Ga, Ra, O};
+        ({_, La, Lo, _, M, _}, {Acc, Ga, Ra, O})
+          when La < LaMin; La > LaMax; Lo < LoMin; Lo > LoMax -> {Acc, Ga, Ra, O + M};
+        ({Tr, La, Lo, Z, M, _}, {Acc, Ga, Ra, O}) ->
             Dt = min(?DT, T1 - max(T, Tr)),
             {[Ny, Nx, Nz], Ra1} = pq_sde:normals(3, Ra),
             [La1, Lo2] = pq_sde:split_step(F, B, float(max(T, Tr)), [La, Lo], float(Dt), [Ny, Nx]),
@@ -98,13 +107,13 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd} = St, F, Wind, {Lambda, Vd, Wa
                       true -> maps:update_with(cell(La2, Lo2), fun(X) -> X + Dep end, Dep, Ga);
                       false -> Ga
                   end,
-            {[{Tr, La2, Lo2, Z1, M1 * Keep, InLayer} | Acc], Ga1, Ra1}
-    end, {[], G, Rd}, Ps),
+            {[{Tr, La2, Lo2, Z1, M1 * Keep, InLayer} | Acc], Ga1, Ra1, O}
+    end, {[], G, Rd, 0.0}, Ps),
     G2 = maps:map(fun(_, X) -> X * Decay end, G1),
-    St#{t := T1, ps := lists:reverse(Ps1), ground := G2, rand := Rd1}.
+    St#{t := T1, ps := lists:reverse(Ps1), ground := G2, rand := Rd1, left := (Left0 + Out) * Decay}.
 
 %% Air concentration near the ground from the particles inside the layer; the ground as it is.
-frame(#{t := T, ps := Ps, ground := G, frames := Fs} = St, _T0, Wind) ->
+frame(#{t := T, ps := Ps, ground := G, frames := Fs, left := Left} = St, _T0, Wind) ->
     Sun = radmon_dispersion:sun(T),
     {Air, Aloft} = lists:foldl(fun
         ({Tr, _, _, _, _, _}, Acc) when Tr > T -> Acc;
@@ -121,9 +130,20 @@ frame(#{t := T, ps := Ps, ground := G, frames := Fs} = St, _T0, Wind) ->
             end;
         (_, Acc) -> Acc
     end, {#{}, 0.0}, Ps),
+    Live = [{La, Lo, Z} || {Tr, La, Lo, Z, M, _} <- Ps, Tr =< T, M > 0.0],
     Airborne = lists:sum([M || {Tr, _, _, _, M, _} <- Ps, Tr =< T]),
     St#{frames := [#{t => T, air => Air, ground => G, airborne_bq => Airborne,
-                     aloft_bq => Aloft} | Fs]}.
+                     aloft_bq => Aloft, left_bq => Left, pts => sample(Live, T, Wind, Sun)} | Fs]}.
+
+%% Every n-th live particle, up to ?SAMPLE: {Lat, Lng, 1 inside the mixing layer | 0 aloft}.
+sample(Live, T, Wind, Sun) ->
+    Step = max(1, length(Live) div ?SAMPLE),
+    [begin
+         {U, V, _, C} = Wind(La, Lo, T),
+         H = radmon_dispersion:mixing_height(radmon_dispersion:stability(
+                 math:sqrt(U * U + V * V), C, radmon_dispersion:elevation(La, Lo, Sun))),
+         {La, Lo, case Z =< H of true -> 1; false -> 0 end}
+     end || {I, {La, Lo, Z}} <- lists:enumerate(Live), (I - 1) rem Step =:= 0].
 
 cell(La, Lo) -> {floor((La - ?LAT0) / ?CELL), floor((Lo - ?LNG0) / ?CELL)}.
 

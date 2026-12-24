@@ -79,9 +79,10 @@ route(<<"GET">>, [<<"simulations">>, Id], Req) ->
     end;
 route(<<"GET">>, [<<"simulations">>, Id, <<"frames">>, K], Req) ->
     case catch radmon_sims:frame(Id, binary_to_integer(K)) of
-        {ok, #{t := T, cells := Cs}} ->
+        {ok, #{t := T, cells := Cs} = Fr} ->
             reply(200, #{t => T, cells => [[r(La, 2), r(Lo, 2), sig(D), sig(A), sig(G)]
-                                           || {La, Lo, D, A, G} <- Cs]}, Req);
+                                           || {La, Lo, D, A, G} <- Cs],
+                         particles => [[La, Lo, In] || {La, Lo, In} <- maps:get(particles, Fr, [])]}, Req);
         _ -> reply(404, #{error => not_found}, Req)
     end;
 route(_, _, Req) ->

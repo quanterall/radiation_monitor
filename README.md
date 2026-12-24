@@ -15,7 +15,7 @@ Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
    - Safecast is implemented (`radmon_src_safecast`) but not polled: its API has no European data newer than 2017.
    - EURDEP is excluded. Its public map says its data can't be reused without the providers' written agreement, and all JRC services are down until 3 January. Using it means a request to the EURDEP contact points.
 2. **Learns each station's baseline:** the median of its history, kept in `data/station_hist.dets` so a restart doesn't need a new warm-up. It flags any **excess** above the baseline's noise.
-3. **Fetches the weather forecast** (paced to stay inside Open-Meteo's free limits of 600 calls a minute, 5,000 an hour and 10,000 a day; saved in the data volume, so a restart within 3 h makes no calls): hourly wind (10 m and 850 hPa), precipitation, cloud cover and 2 m temperature from Open-Meteo, on a 3° grid of 748 points, 72 h ahead, refreshed every 3 h.
+3. **Fetches the weather forecast** (paced to stay inside Open-Meteo's free limits of 600 calls a minute, 5,000 an hour and 10,000 a day; saved in the data volume, so a restart within 3 h makes no calls): hourly wind (10 m and 850 hPa), precipitation, cloud cover and 2 m temperature from Open-Meteo, on a 3° grid of 748 points, 11 days ahead hourly, refreshed every 3 h; continued to ~30 days by ECMWF's extended-range forecast (EC46 ensemble mean, 6-hourly, fetched daily, its 10 m wind scaled to the forecast's transport strength on the days both cover).
 4. **Predicts, for each selected point (an eSE entity):** baseline + rain washout (radon progeny) + plume. The plume is carried by Lagrangian puffs on the forecast wind, released from stations whose excess is official or corroborated. It runs as a 5-member wind ensemble, giving a mean and a min–max band.
 
 5. **Alerts through eSE:** a point whose forecast reaches "low" or above, or that a plume reaches, raises a limit alert and becomes degraded. Its procedure `alert-on-forecast` proposes `publish_alert` when the forecast level rises. eSE's Safety Validator decides it with `radmon_alert_rules`: a minimum level, and no repeat at the same or a lower level within 6 h. Each regional manager aggregates its points and opens an incident when any are degraded.
@@ -48,6 +48,15 @@ open http://<host>:8110/    # the map; /embed.html, /embed.js, /api/... behind t
 - The stack uses an explicit subnet (`RADMON_SUBNET`, default 10.231.20.0/24), because this host's default Docker address pools are exhausted.
 - Leaflet 1.9.4 is self-hosted in `priv/www/vendor/leaflet` (verified against the npm registry's SHA-512; see `SOURCE.md`), so the page loads no script from another host. That matters when a site mounts the service on its own origin.
 - The basemap is OpenStreetMap's standard tiles, which are fine for a preview. For production, pass your own tile server with `?tiles=https://…/{z}/{x}/{y}.png`.
+
+## Release simulations
+
+"Simulate release" on the map: a source (nuclide, activity, duration, height) followed for up to 30 days. 20,000 particles on 5 wind variants (`pq_sde` steps on the forecast wind), with decay, dry deposition and rain washout. A particle crossing the grid's edge leaves, and its activity is counted. Every 3 hours the map shows the particles (near the ground or aloft), the added dose rate or the deposition, with the wind animation at the same moment. Frames after day 11 run on EC46 and are marked as far less certain. A 10-day run takes about 1 minute, a 30-day run about 5.
+
+## Integration
+
+- [Averato Messenger](docs/integration/averato-messenger.md): iframe on an HTTPS host, `frame-src`, alerts, endpoints.
+- [TechUpgrade tenant](docs/integration/techupgrade.md): mounted under `/radiation/` on the TechUpgrade origin, React components, alerts.
 
 ## API
 

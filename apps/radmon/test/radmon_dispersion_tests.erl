@@ -50,3 +50,24 @@ wind_sample_is_bilinear_test() ->
     #{times := Ts} = F,
     ?assertMatch({U, V, _, _, 12.0} when abs(U - 10.0) < 1.0e-9 andalso abs(V) < 1.0e-9,
                  radmon_wind:sample(F, 44.2, 11.7, element(3, Ts) + 1800)).
+
+%% The forecast continued by EC46: hourly after the forecast's end, EC46's 10 m wind scaled to
+%% the forecast's transport strength (here 5 m/s against 10: factor 2, the cap), rain per hour.
+ec46_continues_the_forecast_test() ->
+    Lats = [30.0 + 3.0 * I || I <- lists:seq(0, 14)],
+    Lons = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
+    T0 = 1_800_000_000 - 1_800_000_000 rem 86400,
+    Fc = radmon_wind:make(Lats, Lons, [T0 + H * 3600 || H <- lists:seq(0, 24)],
+                          fun(_) -> [{10.0, 0.0, 0.0, 50.0, 5.0} || _ <- Lats, _ <- Lons] end),
+    ETs = [T0 + K * 21600 || K <- lists:seq(0, 12)],               %% 3 days, 6-hourly
+    Col = list_to_tuple([{5.0, 0.0, 1.5, 80.0, 2.0} || _ <- ETs]),  %% P already per hour
+    Ext = #{format => 2, times => ETs, cols => list_to_tuple([Col || _ <- Lats, _ <- Lons]), fetched_at => T0},
+    #{times := Ts, extended_from := From} = F = radmon_wind:compose(Fc, Ext),
+    ?assertEqual(T0 + 25 * 3600, From),
+    ?assertEqual(T0 + 72 * 3600, element(tuple_size(Ts), Ts)),
+    ?assertEqual(73, tuple_size(Ts)),
+    {U, V, P, C, _} = radmon_wind:sample(F, 45.0, 10.0, T0 + 50 * 3600),
+    ?assert(abs(U - 10.0) < 1.0e-4 andalso abs(V) < 1.0e-6),
+    ?assert(abs(P - 1.5) < 1.0e-6 andalso abs(C - 80.0) < 1.0e-4),
+    %% without EC46 the forecast is unchanged
+    ?assertMatch(#{extended_from := null}, radmon_wind:compose(Fc, undefined)).

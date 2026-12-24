@@ -53,12 +53,12 @@ validate(#{<<"lat">> := La, <<"lng">> := Lo, <<"nuclide">> := NuId,
            <<"activity_bq">> := Q} = P) when is_number(La), is_number(Lo), is_number(Q) ->
     RelH = num(maps:get(<<"release_hours">>, P, 6), 6),
     Height = num(maps:get(<<"height_m">>, P, 50), 50),
-    Hours = round(num(maps:get(<<"hours">>, P, 240), 240)),
+    Hours = round(num(maps:get(<<"hours">>, P, 240), 240)),     %% up to 30 days
     Checks = [{outside_region, not radmon_config:in_region(float(La), float(Lo))},
               {activity_out_of_range, Q < 1.0e6 orelse Q > 1.0e20},
               {release_hours_out_of_range, RelH < 0 orelse RelH > 240},
               {height_out_of_range, Height < 0 orelse Height > 3000},
-              {hours_out_of_range, Hours < 6 orelse Hours > 240}],
+              {hours_out_of_range, Hours < 6 orelse Hours > 720}],
     case [E || {E, true} <- Checks] of
         [E | _] -> {error, E};
         [] ->
@@ -92,7 +92,8 @@ handle_call({start, Params}, _From, S) ->
             T0 = Now - Now rem 3600,
             Last = element(tuple_size(Ts), Ts),
             Hours = min(maps:get(hours, Spec0), (Last - T0) div 3600),
-            Spec = Spec0#{t0 => T0, hours => Hours},
+            Spec = Spec0#{t0 => T0, hours => Hours,
+                          extended_from => maps:get(extended_from, Field, null)},
             Id = binary:encode_hex(crypto:strong_rand_bytes(5), lowercase),
             Meta = #{id => Id, status => running, created => Now, spec => public(Spec)},
             ets:insert(?TAB, {{meta, Id}, Meta}),
@@ -173,16 +174,20 @@ merge(Results, NM, #{dcf_air := Fa, dcf_ground := Fg}, Pbq) ->
                  false -> Acc
              end
          end, [], maps:merge(Air, Ground)),
-         #{t => maps:get(t, hd(Frs)), cells => Cells,
+         Pts = [{round(La * 1000) / 1000, round(Lo * 1000) / 1000, In}
+                || Fr <- Frs, {La, Lo, In} <- maps:get(pts, Fr, [])],
+         #{t => maps:get(t, hd(Frs)), cells => Cells, particles => Pts,
            airborne_bq => lists:sum([maps:get(airborne_bq, Fr) || Fr <- Frs]) / NM,
+           left_bq => lists:sum([maps:get(left_bq, Fr, 0.0) || Fr <- Frs]) / NM,
            deposited_bq => lists:sum(maps:values(Ground)) / NM}
      end || K <- lists:seq(1, length(hd(Results)))].
 
 summary(Frames) ->
     FrameStats = [#{t => T, max_usvh => lists:max([0.0 | [D || {_, _, D, _, _} <- Cs]]),
+                    left_bq => maps:get(left_bq, Fr, 0.0),
                     max_bqm2 => lists:max([0.0 | [G || {_, _, _, _, G} <- Cs]]),
                     airborne_bq => Ab, deposited_bq => Dp, cells => length(Cs)}
-                  || #{t := T, cells := Cs, airborne_bq := Ab, deposited_bq := Dp} <- Frames],
+                  || #{t := T, cells := Cs, airborne_bq := Ab, deposited_bq := Dp} = Fr <- Frames],
     Points = [point_series(P, Frames) || P <- radmon_points:list()],
     #{frames => FrameStats, points => Points}.
 

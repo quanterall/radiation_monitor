@@ -11,10 +11,10 @@
 :root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
   --l-none:#86c5ef;--l-low:#e4e2dc;--l-elevated:#f2a65e;--l-high:#d9412b;--l-critical:#7f0f14;
   --wind:30,40,60;
-  --s0:#f1e6fb;--s1:#d3b4f0;--s2:#a974dc;--s3:#7a3bbf;--s4:#4a1386;
+  --s0:#f1e6fb;--s1:#d3b4f0;--s2:#a974dc;--s3:#7a3bbf;--s4:#4a1386;--s-aloft:#5b6b8c;
   --t-20:#5b3fb8;--t-5:#2a7fae;--t10:#1f9a6b;--t20:#8b9e14;--t30:#c48a0c;--t40:#9c5a06}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}}
-:root[data-theme="dark"]{--bg:#121212;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--s-aloft:#9fb0d0;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}}
+:root[data-theme="dark"]{--bg:#121212;--s-aloft:#9fb0d0;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
 #map{position:absolute;inset:0}
 .leaflet-container{background:var(--bg)}
@@ -54,6 +54,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 .btn:disabled{opacity:.5;cursor:default}
 .placing .leaflet-container,.placing #map{cursor:crosshair}
 #sim .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
+#sim .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:0}
 #sim .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
 #sim .ticks span{position:absolute;transform:translateX(-50%)}
 #legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
@@ -107,7 +108,7 @@ svg text{fill:var(--muted);font-size:10px}
       <select id="simUnit"><option value="1e9">GBq</option><option value="1e12" selected>TBq</option><option value="1e15">PBq</option></select></span></label>
     <label>Release over <span class="row"><input id="simRel" type="number" min="0" max="240" value="6"> hours</span></label>
     <label>Release height <span class="row"><input id="simH" type="number" min="0" max="3000" value="50"> m</span></label>
-    <label>Follow for <span class="row"><input id="simDays" type="number" min="1" max="10" value="10"> days</span></label>
+    <label>Follow for <span class="row"><input id="simDays" type="number" min="1" max="30" value="10"> days (up to 30)</span></label>
     <button id="simRun" class="btn primary" type="button" disabled>Run simulation</button>
     <p class="meta" id="simMsg"></p>
   </div>
@@ -116,7 +117,8 @@ svg text{fill:var(--muted);font-size:10px}
     <div class="row"><button id="simPlay" class="btn" type="button" aria-label="Play">▶</button>
       <input id="simFrame" type="range" min="0" max="0" value="0" aria-label="Simulation time">
       <span id="simTime" class="meta"></span></div>
-    <label>Show <select id="simView"><option value="dose">added dose rate</option><option value="dep">ground deposition</option></select></label>
+    <label>Show <select id="simView"><option value="both">particles and added dose</option><option value="parts">particles only</option><option value="dose">added dose rate</option><option value="dep">ground deposition</option></select></label>
+    <div class="meta" id="simPartsKey"><span class="dot" style="background:var(--s3)"></span>particle near the ground &nbsp;<span class="dot" style="background:var(--s-aloft)"></span>carried aloft</div>
     <div class="meta" id="simUnitLbl"></div><div class="bar" id="simBar"></div><div class="ticks" id="simTicks"></div>
     <div id="simPoints"></div>
     <p class="meta">Hypothetical release, screening-level model (Lagrangian particles on the Open-Meteo forecast, 5 wind variants, FGR-12 dose coefficients). Not an official assessment.</p>
@@ -239,9 +241,11 @@ function windAt(lat, lng) {
   return [mix(0), mix(1), mix(2)];
 }
 
-async function loadWind() {
-  const t = times[hourIdx];
-  const w = await get('/wind' + (t ? '?t=' + t : ''));
+const windCache = {};
+async function loadWind(at) {
+  const t = at ?? times[hourIdx];
+  const w = windCache[t] || await get('/wind' + (t ? '?t=' + t : ''));
+  if (t) windCache[t] = w;
   if (!times.length) times = w.times;
   const lats = [...new Set(w.points.map(p => p.lat))].sort((x, y) => x - y);
   const lngs = [...new Set(w.points.map(p => p.lng))].sort((x, y) => x - y);
@@ -494,7 +498,7 @@ function simColor(v, sc) {
   return `rgb(${st[i].map((c, k) => Math.round(c + g * (st[i + 1][k] - c))).join(',')})`;
 }
 const fmtNum = v => v >= 1e4 || v < 1e-2 ? v.toExponential(1) : v.toPrecision(3);
-const sim = {layer: L.layerGroup().addTo(map), src: null, nuclides: [], id: null, meta: null,
+const sim = {layer: L.layerGroup().addTo(map), parts: L.layerGroup().addTo(map), src: null, nuclides: [], id: null, meta: null,
              frames: {}, k: 0, playing: 0, placing: false};
 const $ = id => document.getElementById(id);
 
@@ -513,8 +517,9 @@ function showSimForm() {
 }
 function closeSim() {
   $('sim').hidden = true; sim.placing = false; document.body.classList.remove('placing');
-  stopPlay(); sim.layer.clearLayers(); if (sim.src) { map.removeLayer(sim.src); sim.src = null; }
+  stopPlay(); sim.layer.clearLayers(); sim.parts.clearLayers(); if (sim.src) { map.removeLayer(sim.src); sim.src = null; }
   sim.id = null;
+  loadWind().catch(() => {});                   // the wind back to the map's own hour
 }
 map.on('click', e => {
   if (!sim.placing) return;
@@ -526,7 +531,7 @@ map.on('click', e => {
 });
 $('simBtn').onclick = openSim;
 $('simClose').onclick = closeSim;
-$('simNew').onclick = () => { stopPlay(); sim.layer.clearLayers(); showSimForm(); };
+$('simNew').onclick = () => { stopPlay(); sim.layer.clearLayers(); sim.parts.clearLayers(); showSimForm(); };
 
 $('simRun').onclick = async () => {
   const ll = sim.src.getLatLng();
@@ -544,7 +549,7 @@ $('simRun').onclick = async () => {
 async function pollSim(id, started) {
   const m = await get('/simulations/' + id).catch(() => null);
   if (!m || m.status === 'running') {
-    $('simMsg').textContent = `Running… ${Math.round((Date.now() - started) / 1000)} s (particles on the 10-day forecast, 5 wind variants)`;
+    $('simMsg').textContent = `Running… ${Math.round((Date.now() - started) / 1000)} s (20,000 particles on the forecast wind, 5 variants; 10 days take about 1 minute, 30 about 5)`;
     return setTimeout(() => pollSim(id, started), 3000);
   }
   if (m.status === 'failed') { $('simMsg').textContent = 'The simulation failed.'; $('simRun').disabled = false; return; }
@@ -564,10 +569,19 @@ async function showSimResult(m) {
     (peak < 0.05 ? ' (below natural background, 0.05–0.3 µSv/h).' : peak < 0.3 ? ' (within the range of natural background).' : ' (above natural background).');
   if (!sim.src) sim.src = L.marker([s.lat, s.lng], {icon: L.divIcon({className: '', iconSize: null,
     html: '<div class="pt" style="--bg:#7a3bbf;--ink:#fff">☢ source</div>'})}).addTo(map);
-  drawSimLegend(); simPointsTable(); await simGo(Math.min(8, m.frames.length - 1));
+  drawSimLegend(); simPointsTable();
+  // frame the plume as it is after three days (or at the end of a shorter run), then play it
+  const k3 = Math.min(24, m.frames.length - 1);
+  const fr3 = sim.frames[k3] || (sim.frames[k3] = await get(`/simulations/${m.id}/frames/${k3}`));
+  const pts = fr3.particles.map(p => [p[0], p[1]]).concat([[s.lat, s.lng]]);
+  if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15), {maxZoom: 7});
+  await simGo(0);
+  $('simPlay').onclick();
 }
+const simScale = () => SIM_SCALES[$('simView').value === 'dep' ? 'dep' : 'dose'];
 function drawSimLegend() {
-  const sc = SIM_SCALES[$('simView').value], W = 220, lo = Math.log10(sc.lo), hi = Math.log10(sc.hi);
+  $('simPartsKey').hidden = !['both', 'parts'].includes($('simView').value);
+  const sc = simScale(), W = 220, lo = Math.log10(sc.lo), hi = Math.log10(sc.hi);
   $('simBar').style.background = 'linear-gradient(90deg,' + Array.from({length: 9}, (_, i) =>
     simColor(10 ** (lo + i / 8 * (hi - lo)), sc) + ` ${i / 8 * 100}%`).join(',') + ')';
   $('simTicks').innerHTML = sc.ticks.filter((_, i) => i % 2 === 0 || sc.ticks.length < 4).map(v => `<span style="left:${((Math.log10(v) - lo) / (hi - lo) * W).toFixed(0)}px">${v >= 0.01 && v < 1e4 ? +v.toPrecision(2) : v.toExponential(0)}</span>`).join('');
@@ -585,22 +599,34 @@ async function simGo(k) {
   sim.k = k; $('simFrame').value = k;
   const fr = sim.frames[k] || (sim.frames[k] = await get(`/simulations/${sim.id}/frames/${k}`));
   if (sim.k !== k) return;
-  const sc = SIM_SCALES[$('simView').value], half = 0.25;
-  sim.layer.clearLayers();
-  fr.cells.forEach(c => {
+  const view = $('simView').value, sc = simScale(), half = 0.25;
+  sim.layer.clearLayers(); sim.parts.clearLayers();
+  if (view !== 'parts') fr.cells.forEach(c => {
     const v = c[sc.idx]; if (!(v >= sc.lo)) return;
     L.rectangle([[c[0] - half, c[1] - half], [c[0] + half, c[1] + half]], {stroke: false, fillColor: simColor(v, sc),
-      fillOpacity: .7, interactive: true}).bindTooltip(`+${fmtNum(c[2])} µSv/h · air ${fmtNum(c[3])} Bq/m³ · ground ${fmtNum(c[4])} Bq/m²`).addTo(sim.layer);
+      fillOpacity: view === 'both' ? .45 : .7, interactive: true}).bindTooltip(`+${fmtNum(c[2])} µSv/h · air ${fmtNum(c[3])} Bq/m³ · ground ${fmtNum(c[4])} Bq/m²`).addTo(sim.layer);
   });
-  const st = sim.meta.frames[k];
-  $('simTime').textContent = `+${Math.round((fr.t - sim.meta.spec.t0) / 3600)} h · ${fmt(fr.t)} · max +${fmtNum(st.max_usvh)} µSv/h`;
+  if (view === 'both' || view === 'parts') {
+    const near = css('--s3'), aloft = css('--s-aloft');
+    fr.particles.forEach(p => L.circleMarker([p[0], p[1]], {radius: 2.5, stroke: false, fillColor: p[2] ? near : aloft,
+      fillOpacity: .85, interactive: false}).addTo(sim.parts));
+  }
+  // the wind animation shows the wind of this moment of the simulation
+  sim.curT = fr.t;
+  if (!reducedMotion) loadWind(fr.t).catch(() => {});
+  const st = sim.meta.frames[k], ext = sim.meta.spec.extended_from;
+  $('simTime').textContent = `+${Math.round((fr.t - sim.meta.spec.t0) / 3600)} h · ${fmt(fr.t)} · max +${fmtNum(st.max_usvh)} µSv/h` +
+    (st.left_bq > 0 ? ` · ${Math.round(100 * st.left_bq / sim.meta.spec.activity_bq)}% has left the region` : '') +
+    (ext && fr.t >= ext ? ' · extended-range weather (ECMWF EC46), far less certain' : '');
   simPointsTable();
 }
 function stopPlay() { clearInterval(sim.playing); sim.playing = 0; $('simPlay').textContent = '▶'; }
+// a longer run plays faster, so 30 days take about as long to watch as 10
 $('simPlay').onclick = () => {
   if (sim.playing) return stopPlay();
   $('simPlay').textContent = '❚❚';
-  sim.playing = setInterval(() => { const n = sim.k + 1 > +$('simFrame').max ? 0 : sim.k + 1; simGo(n); }, 700);
+  const ms = Math.max(250, Math.min(700, 56000 / (+$('simFrame').max + 1)));
+  sim.playing = setInterval(() => { const n = sim.k + 1 > +$('simFrame').max ? 0 : sim.k + 1; simGo(n); }, ms);
 };
 $('simFrame').oninput = () => { stopPlay(); simGo(+$('simFrame').value); };
 $('simView').onchange = () => { drawSimLegend(); simGo(sim.k); };
@@ -619,7 +645,8 @@ async function refresh() {
   try {
     const n = await loadStations();
     let windOk = true;
-    await Promise.all([loadForecasts(), loadPlume(), loadWind().catch(() => { windOk = false; })]);
+    await Promise.all([loadForecasts(), loadPlume(),
+                       loadWind(sim.id ? sim.curT : undefined).catch(() => { windOk = false; })]);
     const now = Date.now() / 1000;
     if (forecasts[0]) times = forecasts[0].hours.map(h => h.t);
     slider.max = Math.max(0, times.length - 1);

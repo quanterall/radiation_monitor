@@ -17,7 +17,8 @@
 %%%   GET  /api/nuclides            nuclides a simulation can release
 %%%   POST /api/simulations         {"lat","lng","nuclide","activity_bq","release_hours","height_m","hours"}
 %%%   GET  /api/simulations[/:id]   runs, or one run's summary and per-point series
-%%%   GET  /api/simulations/:id/frames/:k   cells [lat, lng, µSv/h, Bq/m3, Bq/m2] every 3 h
+%%%   GET  /api/simulations/:id/frames/:k   cells [lat, lng, µSv/h, Bq/m3, Bq/m2] and particles
+%%%                                 [lat, lng, 1 near the ground | 0 aloft], every 3 h, up to 30 days
 -module(radmon_web).
 
 -export([start/0, stop/0]).

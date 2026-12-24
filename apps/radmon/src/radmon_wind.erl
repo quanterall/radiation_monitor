@@ -7,6 +7,15 @@
 %%% Transport wind = mean of the 10 m and the 850 hPa wind (a boundary-layer average);
 %%% where 850 hPa is missing (terrain above it), the 10 m wind alone.
 %%%
+%%% Beyond the 11 days, up to ~30, the field continues with ECMWF's extended-range forecast
+%%% (EC46, ensemble mean, 6-hourly, Open-Meteo's seasonal API), interpolated to hourly so the
+%%% field stays regular. EC46 has no 850 hPa wind: its 10 m wind is scaled at each grid point
+%%% by the ratio of the forecast's transport speed to EC46's 10 m speed over the 11 days both
+%%% cover (kept within 1-2), so the two parts join without a jump in strength. Precipitation
+%%% is EC46's 6-hour total over 6. The field's extended_from says where EC46 takes over:
+%%% its skill is far lower than the first days'. EC46 is fetched once a day (it updates daily),
+%%% 31 days counting ~2.2 calls a location: 20 points every 7 s, ~1 650 calls a day.
+%%%
 %%% Open-Meteo's free tier allows 600 calls a minute, 5 000 an hour, 10 000 a day, and each
 %%% location is a call: the grid is fetched 50 points every 7 s (~430 a minute, ~2 min in all),
 %%% a 429 waits 30 min, and the field is saved in the data directory, so a restart within
@@ -22,7 +31,7 @@
 -module(radmon_wind).
 -behaviour(gen_server).
 
--export([start_link/0, field/0, sample/4, grid_at/1, make/4]).
+-export([start_link/0, field/0, sample/4, grid_at/1, make/4, compose/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(URL, "https://api.open-meteo.com/v1/forecast").
@@ -34,6 +43,10 @@
 -define(RETRY_MS, 10 * 60 * 1000).
 -define(RATE_LIMITED_MS, 30 * 60 * 1000).
 -define(PT_KEY, {?MODULE, field}).
+-define(EXT_URL, "https://seasonal-api.open-meteo.com/v1/seasonal").
+-define(EXT_DAYS, 31).
+-define(EXT_BATCH, 20).
+-define(EXT_REFRESH_S, 24 * 3600).
 -define(FORECAST_DAYS, 11).
 -define(PT_BYTES, 20).
 
@@ -101,31 +114,46 @@ grid_at(T) ->
 %% ── gen_server ────────────────────────────────────────────────────────────
 
 init([]) ->
-    %% a saved field younger than the refresh interval is used as it is
-    case load_saved() of
-        {ok, #{fetched_at := At} = Field} ->
-            persistent_term:put(?PT_KEY, Field),
-            Age = erlang:system_time(second) - At,
-            logger:info("[wind] using the saved forecast (~b min old)", [Age div 60]),
-            radmon_plume:wind_updated(),
-            erlang:send_after(max(0, ?REFRESH_S - Age) * 1000, self(), refresh);
-        none ->
-            self() ! refresh
-    end,
-    {ok, #{}}.
+    %% saved parts younger than their refresh interval are used as they are
+    Now = erlang:system_time(second),
+    Fc = case load(saved_file(), ?REFRESH_S) of
+             {ok, #{fetched_at := At} = F} ->
+                 logger:info("[wind] using the saved forecast (~b min old)", [(Now - At) div 60]),
+                 erlang:send_after(max(0, ?REFRESH_S - (Now - At)) * 1000, self(), refresh),
+                 F;
+             none -> self() ! refresh, undefined
+         end,
+    Ext = case load(ext_file(), ?EXT_REFRESH_S) of
+              {ok, #{fetched_at := Ae} = E} ->
+                  erlang:send_after(max(0, ?EXT_REFRESH_S - (Now - Ae)) * 1000, self(), refresh_ext),
+                  E;
+              none -> erlang:send_after(60_000, self(), refresh_ext), undefined
+          end,
+    S = #{fc => Fc, ext => Ext},
+    publish(S),
+    {ok, S}.
 
 saved_file() -> filename:join(radmon_config:data_dir(), "wind_field.bin").
+ext_file() -> filename:join(radmon_config:data_dir(), "wind_ext.bin").
 
-load_saved() ->
+load(File, MaxAge) ->
     try
-        {ok, Bin} = file:read_file(saved_file()),
-        #{format := 2, fetched_at := At} = Field = binary_to_term(Bin, [safe]),
-        case erlang:system_time(second) - At < ?REFRESH_S of
-            true  -> {ok, Field};
+        {ok, Bin} = file:read_file(File),
+        #{format := 2, fetched_at := At} = T = binary_to_term(Bin, [safe]),
+        case erlang:system_time(second) - At < MaxAge of
+            true  -> {ok, T};
             false -> none
         end
     catch _:_ -> none
     end.
+
+%% The field everyone reads: the forecast, continued by EC46 when both are there.
+publish(#{fc := undefined}) -> ok;
+publish(#{fc := Fc, ext := Ext}) ->
+    Field = compose(Fc, Ext),
+    persistent_term:put(?PT_KEY, Field),
+    radmon_plume:wind_updated(),
+    ok.
 
 handle_call(_, _, S) -> {reply, ok, S}.
 handle_cast(_, S) -> {noreply, S}.
@@ -134,14 +162,30 @@ handle_info(refresh, S) ->
     Self = self(),
     spawn_link(fun() -> Self ! {fetched, safe_fetch()} end),
     {noreply, S};
-handle_info({fetched, {ok, Field}}, S) ->
-    persistent_term:put(?PT_KEY, Field),
-    _ = file:write_file(saved_file(), term_to_binary(Field, [compressed])),
-    logger:info("[wind] forecast updated: ~b points x ~b hours",
-                [tuple_size(maps:get(lats, Field)) * tuple_size(maps:get(lons, Field)),
-                 tuple_size(maps:get(times, Field))]),
-    radmon_plume:wind_updated(),
+handle_info(refresh_ext, S) ->
+    Self = self(),
+    spawn_link(fun() -> Self ! {fetched_ext, safe(fun fetch_ext/0)} end),
+    {noreply, S};
+handle_info({fetched, {ok, Fc}}, S) ->
+    _ = file:write_file(saved_file(), term_to_binary(Fc, [compressed])),
+    S1 = S#{fc := Fc},
+    publish(S1),
+    #{times := Ts} = persistent_term:get(?PT_KEY),
+    logger:info("[wind] forecast updated: ~b points x ~b hours (~b with EC46)",
+                [tuple_size(maps:get(lats, Fc)) * tuple_size(maps:get(lons, Fc)),
+                 tuple_size(maps:get(times, Fc)), tuple_size(Ts)]),
     erlang:send_after(?REFRESH_S * 1000, self(), refresh),
+    {noreply, S1};
+handle_info({fetched_ext, {ok, Ext}}, S) ->
+    _ = file:write_file(ext_file(), term_to_binary(Ext, [compressed])),
+    S1 = S#{ext := Ext},
+    publish(S1),
+    logger:info("[wind] EC46 extended range updated: ~b steps of 6 h", [length(maps:get(times, Ext))]),
+    erlang:send_after(?EXT_REFRESH_S * 1000, self(), refresh_ext),
+    {noreply, S1};
+handle_info({fetched_ext, {error, Why}}, S) ->
+    logger:warning("[wind] EC46 fetch failed, next try in 1 h: ~p", [Why]),
+    erlang:send_after(3600_000, self(), refresh_ext),
     {noreply, S};
 handle_info({fetched, {error, {http, 429}}}, S) ->
     logger:warning("[wind] Open-Meteo rate limit reached, next try in 30 min"),
@@ -155,8 +199,10 @@ handle_info(_, S) -> {noreply, S}.
 
 %% ── Fetch ─────────────────────────────────────────────────────────────────
 
-safe_fetch() ->
-    try fetch() catch C:E -> {error, {C, E}} end.
+safe_fetch() -> safe(fun fetch/0).
+
+safe(F) ->
+    try F() catch C:E -> {error, {C, E}} end.
 
 fetch() ->
     Coords = [{La, Lo} || La <- ?LATS, Lo <- ?LONS],
@@ -164,12 +210,14 @@ fetch() ->
 
 %% Batch after batch, paced; the first failure ends the fetch (a partial field would be
 %% wrong, the old one is kept).
-batches([], Acc) -> build(lists:append(lists:reverse(Acc)));
-batches([B | Rest], Acc) ->
-    case retry(fun() -> fetch_batch(B) end, 3) of
+batches(Bs, Acc) -> batches(Bs, Acc, fun fetch_batch/1, fun build/1).
+
+batches([], Acc, _Fetch, Done) -> Done(lists:append(lists:reverse(Acc)));
+batches([B | Rest], Acc, Fetch, Done) ->
+    case retry(fun() -> Fetch(B) end, 3) of
         {ok, L} ->
             Rest =/= [] andalso timer:sleep(?BATCH_GAP_MS),
-            batches(Rest, [L | Acc]);
+            batches(Rest, [L | Acc], Fetch, Done);
         {error, _} = E -> E
     end.
 
@@ -236,6 +284,78 @@ build([{Ts, _} | _] = Series) ->
             Cols = [list_to_tuple(R) || {_, R} <- Series],
             {ok, make(?LATS, ?LONS, Ts, fun(K) -> [element(K, C) || C <- Cols] end)}
     end.
+
+%% ── EC46 extended range ───────────────────────────────────────────────────
+
+fetch_ext() ->
+    Coords = [{La, Lo} || La <- ?LATS, Lo <- ?LONS],
+    batches(chunks(Coords, ?EXT_BATCH), [], fun fetch_ext_batch/1, fun build_ext/1).
+
+fetch_ext_batch(Coords) ->
+    Join = fun(L) -> lists:join(",", [float_to_list(X, [{decimals, 1}]) || X <- L]) end,
+    Url = lists:flatten([?EXT_URL, "?latitude=", Join([La || {La, _} <- Coords]),
+        "&longitude=", Join([Lo || {_, Lo} <- Coords]),
+        "&models=ecmwf_ec46_ensemble_mean",
+        "&hourly=wind_u_component_10m,wind_v_component_10m,precipitation,cloud_cover,temperature_2m",
+        "&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT&forecast_days=",
+        integer_to_list(?EXT_DAYS)]),
+    case radmon_http:get_json(Url, 90_000) of
+        {ok, L} when is_list(L), length(L) =:= length(Coords) -> {ok, [ext_series(P) || P <- L]};
+        {ok, #{<<"hourly">> := _} = One} when length(Coords) =:= 1 -> {ok, [ext_series(One)]};
+        {ok, #{<<"reason">> := R}} -> {error, R};
+        {ok, _} -> {error, unexpected_format};
+        Err -> Err
+    end.
+
+%% One point: {Times, [{U, V, P mm/h, C, T}]}; a missing value is 0 (rare, at the run's start).
+ext_series(#{<<"hourly">> := H}) ->
+    G = fun(K) -> maps:get(K, H, []) end,
+    Rows = [{num(U), num(V), num(P) / 6, num(C), num(T)}
+            || {U, V, {P, C, T}} <- lists:zip3(G(<<"wind_u_component_10m">>), G(<<"wind_v_component_10m">>),
+                                              lists:zip3(G(<<"precipitation">>), G(<<"cloud_cover">>),
+                                                         G(<<"temperature_2m">>)))],
+    {G(<<"time">>), Rows}.
+
+build_ext([{Ts, _} | _] = Series) ->
+    case lists:all(fun({T, R}) -> T =:= Ts andalso length(R) =:= length(Ts) end, Series) of
+        false -> {error, ragged_series};
+        true -> {ok, #{format => 2, times => Ts, cols => list_to_tuple([list_to_tuple(R) || {_, R} <- Series]),
+                       fetched_at => erlang:system_time(second)}}
+    end.
+
+%% The forecast's hours, then EC46's from the hour after the forecast ends, hourly.
+compose(Fc, undefined) -> Fc#{extended_from => null};
+compose(#{lats := Lats, lons := Lons, times := FTs, data := FD} = Fc, #{times := ETs, cols := Cols}) ->
+    NL = tuple_size(Lons), NP = tuple_size(Lats) * NL,
+    F0 = element(1, FTs), FLast = element(tuple_size(FTs), FTs),
+    ETup = list_to_tuple(ETs), NE = tuple_size(ETup),
+    case NE >= 2 andalso tuple_size(Cols) =:= NP andalso element(NE, ETup) > FLast of
+        false -> Fc#{extended_from => null};
+        true ->
+            %% per point: the forecast's transport speed over EC46's 10 m speed, on the overlap
+            Overlap = [{K, (T - F0) div 3600 + 1} || {K, T} <- lists:enumerate(ETs), T >= F0, T =< FLast],
+            Factor = list_to_tuple([begin
+                I = (P - 1) div NL + 1, J = (P - 1) rem NL + 1, Col = element(P, Cols),
+                {SF, SE} = lists:foldl(fun({K, H}, {A, B}) ->
+                    {U, V, _, _, _} = pt(element(H, FD), I, J, NL),
+                    {Ue, Ve, _, _, _} = element(K, Col),
+                    {A + math:sqrt(U * U + V * V), B + math:sqrt(Ue * Ue + Ve * Ve)}
+                end, {0.0, 0.0}, Overlap),
+                case SE > 1.0 of true -> max(1.0, min(2.0, SF / SE)); false -> 1.3 end
+            end || P <- lists:seq(1, NP)]),
+            Hours = lists:seq(FLast + 3600, min(element(NE, ETup), F0 + ?EXT_DAYS * 86400), 3600),
+            Rows = [ext_row(T, ETup, Cols, Factor, NP) || T <- Hours],
+            Fc#{times := list_to_tuple(tuple_to_list(FTs) ++ Hours),
+                data := list_to_tuple(tuple_to_list(FD) ++ Rows),
+                extended_from => FLast + 3600}
+    end.
+
+ext_row(T, ETup, Cols, Factor, NP) ->
+    {K0, K1, F} = reg(element(1, ETup), element(2, ETup) - element(1, ETup), tuple_size(ETup), T),
+    << <<(U * Fa):32/float, (V * Fa):32/float, Pr:32/float, C:32/float, Tc:32/float>>
+       || P <- lists:seq(1, NP),
+          Fa <- [element(P, Factor)],
+          {U, V, Pr, C, Tc} <- [lerp(element(K0, element(P, Cols)), element(K1, element(P, Cols)), F)] >>.
 
 %% ── Helpers ───────────────────────────────────────────────────────────────
 

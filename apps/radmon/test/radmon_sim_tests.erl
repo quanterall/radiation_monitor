@@ -47,6 +47,19 @@ reproducible_test() ->
     ?assertEqual(run(F, Spec, {2, 3, 4}), run(F, Spec, {2, 3, 4})),
     ?assertNotEqual(run(F, Spec, {2, 3, 4}), run(F, Spec, {2, 3, 5})).
 
+%% A particle crossing the grid's edge leaves; its activity is counted, so the totals still close.
+leaving_the_grid_is_counted_test() ->
+    {T0, F} = field(0.0),
+    {ok, N} = radmon_nuclides:get(<<"xe133">>),                %% no deposition: all airborne or gone
+    Spec = #{lat => 45.0, lng => 40.0, t0 => T0, hours => 30, release_s => 600.0, height_m => 20.0,
+             activity_bq => 1.0e15, nuclide => N},               %% 5° from the east edge at 10 m/s
+    Last = lists:last(run(F, Spec, {1, 1, 1})),
+    #{t := T, airborne_bq := Ab, left_bq := Left, pts := Pts} = Last,
+    Expected = 1.0e15 * math:exp(-math:log(2) / maps:get(half_life_s, N) * (T - T0 - 300)),
+    ?assert(Left > 0.5 * Expected),
+    ?assert(abs(Ab + Left - Expected) / Expected < 0.02),
+    [?assert(Lo =< 45.0) || {_, Lo, _} <- Pts].
+
 noble_gas_never_deposits_test() ->
     {T0, F} = field(5.0),
     #{ground := G} = lists:last(run(F, spec(T0, <<"xe133">>), {1, 1, 1})),
@@ -74,4 +87,15 @@ validate_test() ->
     ?assertMatch({ok, #{hours := 240, height_m := 50.0}}, radmon_sims:validate(Ok)),
     ?assertEqual({error, outside_region}, radmon_sims:validate(Ok#{<<"lat">> => -10})),
     ?assertEqual({error, unknown_nuclide}, radmon_sims:validate(Ok#{<<"nuclide">> => <<"pu239">>})),
-    ?assertEqual({error, activity_out_of_range}, radmon_sims:validate(Ok#{<<"activity_bq">> => 1.0e25})).
+    ?assertEqual({error, activity_out_of_range}, radmon_sims:validate(Ok#{<<"activity_bq">> => 1.0e25})),
+    ?assertMatch({ok, #{hours := 720}}, radmon_sims:validate(Ok#{<<"hours">> => 720})),
+    ?assertEqual({error, hours_out_of_range}, radmon_sims:validate(Ok#{<<"hours">> => 721})).
+
+particles_are_sampled_test() ->
+    {T0, F} = field(0.0),
+    Frames = run(F, spec(T0, <<"cs137">>), {1, 1, 1}),
+    #{pts := Pts} = lists:nth(5, Frames),
+    ?assert(length(Pts) > 50 andalso length(Pts) =< 300),
+    [?assert(In =:= 0 orelse In =:= 1) || {_, _, In} <- Pts],
+    {_, Lo, _} = hd(Pts),
+    ?assert(Lo > 10.0).                                     %% moved east with the wind
