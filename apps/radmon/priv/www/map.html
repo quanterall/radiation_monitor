@@ -4,8 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Radiation Monitor</title>
-<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
-<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<!-- Leaflet 1.9.4, self-hosted (vendor/leaflet/SOURCE.md); relative, so it works under a path prefix -->
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<script src="vendor/leaflet/leaflet.js"></script>
 <style>
 :root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
   --l-none:#86c5ef;--l-low:#e4e2dc;--l-elevated:#f2a65e;--l-high:#d9412b;--l-critical:#7f0f14;
@@ -393,6 +394,8 @@ async function loadPlume() {
 async function loadForecasts() {
   forecasts = await get('/forecasts');
   drawPoints();
+  // none yet (the service is starting, or was restarted): ask again soon, not at the next refresh
+  if (!forecasts.length) setTimeout(() => loadForecasts().catch(() => {}), 30000);
 }
 
 function drawPoints() {

@@ -42,6 +42,7 @@ open http://<host>:8110/    # the map; /embed.html, /embed.js, /api/... behind t
 - `web` (nginx) serves the map and the embed loader as static files and proxies `/api/` to `backend`. It is the only published port (`RADMON_HTTP_PORT`, default 8110).
 - `backend` is the Erlang release. It isn't published, and its data (station history, points) lives in the `radmon-data` volume.
 - The stack uses an explicit subnet (`RADMON_SUBNET`, default 10.231.20.0/24), because this host's default Docker address pools are exhausted.
+- Leaflet 1.9.4 is self-hosted in `priv/www/vendor/leaflet` (verified against the npm registry's SHA-512; see `SOURCE.md`), so the page loads no script from another host. That matters when a site mounts the service on its own origin.
 - The basemap is OpenStreetMap's standard tiles, which are fine for a preview. For production, pass your own tile server with `?tiles=https://…/{z}/{x}/{y}.png`.
 
 ## API
