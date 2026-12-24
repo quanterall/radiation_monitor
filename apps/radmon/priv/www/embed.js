@@ -5,7 +5,8 @@
  * Works in any page (TechUpgrade tenant, WordPress, Averato messenger webviews). */
 (function () {
   var me = document.currentScript || document.querySelector('script[src$="embed.js"]');
-  var base = new URL(me.src).origin;
+  // the directory the loader came from: the site root, or a prefix such as /radiation/
+  var base = new URL('.', me.src).href.replace(/\/$/, '');
   document.querySelectorAll('[data-radmon]:not([data-radmon-ready])').forEach(function (el) {
     var q = new URLSearchParams();
     ['lat', 'lng', 'zoom', 'layers', 'point', 'theme'].forEach(function (k) {

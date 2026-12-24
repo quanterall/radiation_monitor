@@ -127,7 +127,9 @@ svg text{fill:var(--muted);font-size:10px}
 <script>
 (function(){
 const qs = new URLSearchParams(location.search);
-const API = (qs.get('api') || '') + '/api';
+// The API sits beside the page: at the root here, under a prefix when another site mounts the
+// service on a path (TechUpgrade: /radiation/). ?api= overrides it.
+const API = (qs.get('api') ?? location.pathname.replace(/[^/]*$/, '').replace(/\/$/, '')) + '/api';
 const embed = location.pathname.endsWith('embed.html');
 if (embed) document.body.classList.add('embed');
 if (qs.get('theme')) document.documentElement.dataset.theme = qs.get('theme');
