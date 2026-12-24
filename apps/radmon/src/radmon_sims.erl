@@ -166,16 +166,25 @@ handle_call({start, Params}, _From, S) ->
                           sources => [Src#{t0 => T0, hours => Hours} || Src <- maps:get(sources, Spec0)],
                           extended_from => maps:get(extended_from, Field, null)},
             Id = binary:encode_hex(crypto:strong_rand_bytes(5), lowercase),
-            Meta = #{id => Id, status => running, created => Now, spec => public(Spec)},
+            Meta = #{id => Id, status => running, created => Now, spec => public(Spec),
+                     progress => #{phase => starting, fraction => 0.0}},
             ets:insert(?TAB, {{meta, Id}, Meta}),
             Self = self(),
-            {Pid, _} = spawn_monitor(fun() -> Self ! {done, Id, catch run(Field, Spec)} end),
+            Progress = fun(Phase, Frac) -> gen_server:cast(Self, {progress, Id, Phase, Frac}) end,
+            {Pid, _} = spawn_monitor(fun() -> Self ! {done, Id, catch run(Field, Spec, Progress)} end),
             logger:info("[sim] ~s started: ~s, ~.3e Bq at ~.2f, ~.2f, ~b h",
                         [Id, maps:get(id, maps:get(nuclide, Spec)), maps:get(activity_bq, Spec),
                          maps:get(lat, Spec), maps:get(lng, Spec), Hours]),
             {reply, {ok, Meta}, S#{running := {Id, Pid}}}
     end.
 
+handle_cast({progress, Id, Phase, Frac}, S) ->
+    case ets:lookup(?TAB, {meta, Id}) of
+        [{_, #{status := running} = M}] ->
+            ets:insert(?TAB, {{meta, Id}, M#{progress => #{phase => Phase, fraction => Frac}}});
+        _ -> ok
+    end,
+    {noreply, S};
 handle_cast(_, S) -> {noreply, S}.
 
 handle_info({done, Id, Result}, S) ->
@@ -185,7 +194,7 @@ handle_info({done, Id, Result}, S) ->
         {ok, Frames, Summary} ->
             ets:insert(?TAB, [{{frame, Id, K}, Fr} || {K, Fr} <- lists:enumerate(0, Frames)]),
             ets:insert(?TAB, {{particles, Id}, playback_json(Frames)}),
-            ets:insert(?TAB, {{meta, Id}, maps:merge(Meta, Summary#{status => done, done_at => Now})}),
+            ets:insert(?TAB, {{meta, Id}, maps:merge(maps:remove(progress, Meta), Summary#{status => done, done_at => Now})}),
             _ = save(Id),
             logger:info("[sim] ~s done in ~b s", [Id, Now - maps:get(created, Meta)]);
         Other ->
@@ -241,8 +250,8 @@ public(Spec) ->
 
 %% On eSE, on a node of its own (radmon_sim_node): any number of sources. If that node can't be
 %% started, a single source runs as PQCF tasks on this node instead.
-run(Field, #{sources := Srcs}) ->
-    try radmon_sim_node:run(Field, radmon_terrain:grid(), Srcs, #{}) of
+run(Field, #{sources := Srcs}, Progress) ->
+    try radmon_sim_node:run(Field, radmon_terrain:grid(), Srcs, #{}, Progress) of
         {Frames, Info} ->
             logger:info("[sim] on eSE: ~b sources, ~b entities on ~b partitions, ~.1f s",
                         [length(Srcs), maps:get(entities, Info), maps:get(partitions, Info), maps:get(seconds, Info)]),

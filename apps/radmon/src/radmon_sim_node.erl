@@ -12,16 +12,32 @@
 %%% The peer stops when the run ends. Being a separate node, it can later run on another machine.
 -module(radmon_sim_node).
 
--export([run/4, remote_run/4, merge/3]).
+-export([run/4, run/5, remote_setup/4, remote_step/2, remote_collect/0, merge/3]).
 
 -define(FRAME_S, 10800).
 -define(S, 1_000_000_000).
+-define(CHUNK_NS, 4 * ?FRAME_S * ?S).          %% steps per call from the main node: 12 h
 
 %% Specs: the sources' specs (each a full single-source spec with t0 and hours).
-run(Field, Terrain, Specs, Opts) ->
+%% Progress(Phase, Fraction) is called as the run goes: starting, computing (0..1), merging.
+run(Field, Terrain, Specs, Opts) -> run(Field, Terrain, Specs, Opts, fun(_, _) -> ok end).
+
+run(Field, Terrain, Specs, Opts, Progress) ->
+    Progress(starting, 0.0),
     {ok, Peer, _} = peer:start_link(#{connection => standard_io, exec => erl_exec(),
                                       args => boot_args() ++ ["-pa" | code:get_path()]}),
-    try peer:call(Peer, ?MODULE, remote_run, [Field, Terrain, Specs, Opts], infinity)
+    try
+        #{t0 := T0, end_ns := EndNs} = peer:call(Peer, ?MODULE, remote_setup, [Field, Terrain, Specs, Opts], infinity),
+        %% the main node drives the clock, 12 simulated hours a call, and reports the progress
+        Drive = fun Loop() ->
+            case peer:call(Peer, ?MODULE, remote_step, [EndNs, ?CHUNK_NS], infinity) of
+                {more, Ns} -> Progress(computing, (Ns - T0 * ?S) / (EndNs - T0 * ?S)), Loop();
+                done -> Progress(computing, 1.0)
+            end
+        end,
+        Drive(),
+        Progress(merging, 1.0),
+        peer:call(Peer, ?MODULE, remote_collect, [], infinity)
     after peer:stop(Peer)
     end.
 
@@ -40,8 +56,17 @@ erl_exec() ->
         false -> os:find_executable("erl")
     end.
 
-%% On the peer node.
-remote_run(Field, Terrain, Specs, Opts) ->
+%% ── On the peer node ──────────────────────────────────────────────────────
+%% Each call runs in a process of its own, so a holder process keeps eSE's supervisor and the
+%% frames table alive between the calls.
+
+remote_setup(Field, Terrain, Specs, Opts) ->
+    Self = self(),
+    spawn(fun() -> holder(Self, Field, Terrain, Specs, Opts) end),
+    receive {ready, Reply} -> Reply end.
+
+holder(Caller, Field, Terrain, Specs, Opts) ->
+    register(radmon_sim_holder, self()),
     Started = erlang:monotonic_time(millisecond),
     persistent_term:put({radmon_wind, field}, Field),
     radmon_terrain:put(Terrain),
@@ -66,26 +91,55 @@ remote_run(Field, Terrain, Specs, Opts) ->
     [{ok, _} = ese:start_entity(#{id => Id, sim_ns => T0 * ?S, cluster_mgr => <<"sim">>, manager_epoch => 1,
                                   source => Spec, member => Mem, seed => {Si, Mi, erlang:phash2(T0)}, n => N})
      || {Id, Spec, Mem, Si, Mi} <- Entities],
-    Steps = Hours * 3600 div ?FRAME_S,
-    %% the clock steps at whole multiples of 3 h, the run starts on the hour: step until past its end
-    step_until((T0 + Hours * 3600) * ?S),
-    Contribs = [{Spec, [frame_of(Id, K) || K <- lists:seq(0, Steps)]} || {Id, Spec, _, _, _} <- Entities],
-    Latest = maps:get(latest, ese_mgr:info(<<"sim">>), undefined),
-    {merge(Contribs, length(Members), lists:sum([A || #{activity_bq := A} <- Specs]) / 1.0e15),
-     #{entities => NEnt, partitions => Parts, particles_per_entity => N, steps => Steps,
-       seconds => (erlang:monotonic_time(millisecond) - Started) / 1000,
-       %% each entity carries its source's whole activity for one wind variant: / variants
-       manager_totals => case Latest of
-                             {_, Agg, _} -> maps:map(fun(n, V) -> V; (_, V) -> V / length(Members) end,
-                                                     maps:with([airborne_bq, deposited_bq, left_bq, n], Agg));
-                             _ -> null
-                         end}}.
+    put(run, #{entities => Entities, specs => Specs, members => length(Members), started => Started,
+               steps => Hours * 3600 div ?FRAME_S, parts => Parts, n => N}),
+    Caller ! {ready, #{t0 => T0, end_ns => (T0 + Hours * 3600) * ?S}},
+    holder_loop().
 
-step_until(EndNs) ->
-    case maps:get(sim_ns, ese_clock:now()) < EndNs of
-        true -> {ok, _} = ese_clock:step(1), step_until(EndNs);
-        false -> ok
+holder_loop() ->
+    receive
+        {call, From, Fun} -> From ! {reply, Fun()}, holder_loop();
+        stop -> ok
     end.
+
+in_holder(Fun) ->
+    radmon_sim_holder ! {call, self(), Fun},
+    receive {reply, R} -> R end.
+
+%% Step the clock up to Chunk ns further (the clock steps at whole multiples of 3 h, the run
+%% starts on the hour: it is stepped until past the run's end).
+remote_step(EndNs, Chunk) ->
+    in_holder(fun() ->
+        Stop = min(EndNs, maps:get(sim_ns, ese_clock:now()) + Chunk),
+        Step = fun Loop() ->
+            case maps:get(sim_ns, ese_clock:now()) < Stop of
+                true -> {ok, _} = ese_clock:step(1), Loop();
+                false -> ok
+            end
+        end,
+        Step(),
+        case maps:get(sim_ns, ese_clock:now()) of
+            Ns when Ns >= EndNs -> done;
+            Ns -> {more, Ns}
+        end
+    end).
+
+remote_collect() ->
+    in_holder(fun() ->
+        #{entities := Entities, specs := Specs, members := NM, started := Started, steps := Steps,
+          parts := Parts, n := N} = get(run),
+        Contribs = [{Spec, [frame_of(Id, K) || K <- lists:seq(0, Steps)]} || {Id, Spec, _, _, _} <- Entities],
+        Latest = maps:get(latest, ese_mgr:info(<<"sim">>), undefined),
+        {merge(Contribs, NM, lists:sum([A || #{activity_bq := A} <- Specs]) / 1.0e15),
+         #{entities => length(Entities), partitions => Parts, particles_per_entity => N, steps => Steps,
+           seconds => (erlang:monotonic_time(millisecond) - Started) / 1000,
+           %% each entity carries its source's whole activity for one wind variant: / variants
+           manager_totals => case Latest of
+                                 {_, Agg, _} -> maps:map(fun(n, V) -> V; (_, V) -> V / NM end,
+                                                         maps:with([airborne_bq, deposited_bq, left_bq, n], Agg));
+                                 _ -> null
+                             end}}
+    end).
 
 frame_of(Id, K) ->
     case ets:lookup(radmon_sim_frames, {Id, K}) of

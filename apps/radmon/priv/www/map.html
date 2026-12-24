@@ -22,6 +22,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #top{top:10px;left:50px;right:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 #top h1{font-size:15px;margin:0;font-weight:600}
 #top .meta{color:var(--muted);font-size:12px}
+#top select{font:inherit;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:1px 4px}
 #time{flex:1;min-width:160px}
 #layers label{margin-right:8px;font-size:12px;white-space:nowrap}
 #detail{right:10px;bottom:24px;width:min(380px,calc(100% - 40px));display:none}
@@ -45,6 +46,14 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #sim input[type=checkbox]{vertical-align:-2px;margin-right:4px}
 #sim input[type=number],#sim select{font:inherit;font-size:13px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px 6px;width:7em}
 #sim select#simNuclide,#sim select#simView{width:100%}
+#simBanner{left:50%;transform:translateX(-50%);top:66px;min-width:min(520px,calc(100% - 40px));display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;cursor:pointer;font-size:13px}
+#simBanner .track,#sim .track{flex:1 1 100%;height:6px;border-radius:3px;background:var(--line);overflow:hidden;position:relative}
+#simBannerBar,#simTrackBar{height:100%;width:0;background:var(--accent);border-radius:3px;transition:width .6s ease}
+#simBanner.busy #simBannerBar.indet,#sim .track #simTrackBar.indet{width:35%;position:absolute;animation:slide 1.4s ease-in-out infinite}
+@keyframes slide{0%{left:-35%}100%{left:100%}}
+.spin{width:14px;height:14px;border:2px solid var(--line);border-top-color:var(--accent);border-radius:50%;animation:rot .8s linear infinite;flex:none}
+@keyframes rot{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.spin,#simBannerBar.indet,#simTrackBar.indet{animation:none}}
 #player{left:50%;transform:translateX(-50%);bottom:24px;width:min(960px,calc(100% - 40px));display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
 #player #plFrame{flex:1 1 200px;min-width:140px}
 #player #plTime{min-width:14em;font-variant-numeric:tabular-nums}
@@ -64,6 +73,10 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #sim .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:0}
 #sim .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
 #sim .ticks span{position:absolute;transform:translateX(-50%)}
+[hidden]{display:none !important}
+:root.sat{--wind:250,250,255;--s3:#f472f6;--s-aloft:#a5d8ff}
+:root.sat .leaflet-container{background:#0b1020}
+.simmode #readout{bottom:84px}
 #legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
 #legend .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
 #legend .ticks span{position:absolute;transform:translateX(-50%)}
@@ -100,6 +113,7 @@ svg text{fill:var(--muted);font-size:10px}
       <option value="speed">by speed</option><option value="temp">by temperature</option>
     </select></label>
   </span>
+  <label class="meta">map <select id="basemap"><option value="map">streets</option><option value="sat">satellite</option><option value="today">satellite + clouds</option></select></label>
   <button id="simBtn" class="btn" type="button">Simulate release</button>
   <span id="status" class="meta"></span>
 </div>
@@ -118,6 +132,7 @@ svg text{fill:var(--muted);font-size:10px}
     <label><input id="simTerrain" type="checkbox" checked> Terrain (ridges block stable air near the ground)</label>
     <label>Follow for <span class="row"><input id="simDays" type="number" min="1" max="30" value="10"> days (up to 30)</span></label>
     <button id="simRun" class="btn primary" type="button" disabled>Run simulation</button>
+    <div class="track" id="simTrack" hidden><div id="simTrackBar"></div></div>
     <p class="meta" id="simMsg"></p>
   </div>
   <div id="simResult" hidden>
@@ -130,6 +145,10 @@ svg text{fill:var(--muted);font-size:10px}
     <p class="meta">Hypothetical release, screening-level model (Lagrangian particles on the Open-Meteo forecast, 5 wind variants, FGR-12 dose coefficients). Not an official assessment.</p>
     <button id="simNew" class="btn" type="button">New simulation</button>
   </div>
+</div>
+<div id="simBanner" class="panel" hidden role="status" aria-live="polite">
+  <span class="spin" aria-hidden="true"></span><span id="simBannerText">Simulating…</span>
+  <div class="track"><div id="simBannerBar"></div></div>
 </div>
 <div id="player" class="panel" hidden>
   <button id="plPlay" class="btn primary" type="button" aria-label="Play">▶</button>
@@ -189,11 +208,34 @@ const dark = () => document.documentElement.dataset.theme === 'dark' ||
 const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
   .setView([+qs.get('lat') || 42, +qs.get('lng') || 20], +qs.get('zoom') || 4);
 window.radmonMap = map;     // for host pages (and tests): the Leaflet map
-// Basemap: OpenStreetMap's standard tiles (no key; their policy allows light use like a preview).
-// Production should pass its own tile server: ?tiles=https://tiles.example/{z}/{x}/{y}.png
-L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-  {attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · dose rates: BfS, ASNR Téléray (Licence Ouverte 2.0), STUK/FMI (CC BY 4.0), Safecast (CC0), Radmon.org · weather: Open-Meteo',
-   maxZoom: 12, className: 'basemap'}).addTo(map);
+// Basemaps. Streets: OpenStreetMap's standard tiles (no key; light use; production passes its
+// own with ?tiles=). Satellite: NASA's Blue Marble Next Generation mosaic, and yesterday's
+// true-colour VIIRS image (NOAA-21) with its clouds, both from NASA GIBS (public domain).
+// On satellite imagery the overlays switch to bright colours (:root.sat).
+const gibs = (layer, date, level, ext) =>
+  `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${layer}/default/${date}/GoogleMapsCompatible_Level${level}/{z}/{y}/{x}.${ext}`;
+const yesterday = new Date(Date.now() - 864e5).toISOString().slice(0, 10);
+const osmAttr = '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+const dataAttr = ' · dose rates: BfS, ASNR Téléray (Licence Ouverte 2.0), STUK/FMI (CC BY 4.0), Safecast (CC0), Radmon.org · weather: Open-Meteo, ECMWF';
+const basemaps = {
+  map: L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                   {attribution: osmAttr + dataAttr, maxZoom: 12, className: 'basemap'}),
+  sat: L.tileLayer(gibs('BlueMarble_NextGeneration', '', 8, 'jpeg').replace('/default//', '/default/'),
+                   {attribution: 'Imagery: NASA Blue Marble Next Generation (GIBS)' + dataAttr, maxNativeZoom: 8, maxZoom: 12}),
+  today: L.tileLayer(gibs('VIIRS_NOAA21_CorrectedReflectance_TrueColor', yesterday, 9, 'jpg'),
+                     {attribution: `Imagery: NASA VIIRS NOAA-21, ${yesterday} (GIBS)` + dataAttr, maxNativeZoom: 9, maxZoom: 12})
+};
+let basemap = null;
+function setBasemap(k) {
+  if (!basemaps[k]) k = 'map';
+  if (basemap) map.removeLayer(basemap);
+  basemap = basemaps[k].addTo(map);
+  document.documentElement.classList.toggle('sat', k !== 'map');
+  try { localStorage.setItem('radmon.basemap', k); } catch (e) {}
+  const sel = document.getElementById('basemap'); if (sel) sel.value = k;
+}
+setBasemap(qs.get('basemap') || (() => { try { return localStorage.getItem('radmon.basemap'); } catch (e) { return null; } })() || 'map');
+document.getElementById('basemap').onchange = e => setBasemap(e.target.value);
 
 const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerGroup(), plume: L.layerGroup()};
 const want = (qs.get('layers') || 'stations,wind,points').split(',');
@@ -609,17 +651,41 @@ $('simRun').onclick = async () => {
     const r = await fetch(API + '/simulations', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || r.status);
-    pollSim(j.id, Date.now());
+    simProgress('Starting…', null);
+    pollSim(j.id, Date.now(), Math.round(body.hours / 24));
   } catch (e) { $('simMsg').textContent = 'Could not start: ' + String(e.message).replace(/_/g, ' '); $('simRun').disabled = false; }
 };
-async function pollSim(id, started) {
+// While a run computes: a banner at the top of the map (seen with the panel closed too) and a
+// bar in the panel, with the phase, the simulated day and the share done.
+function simProgress(text, frac) {
+  const bars = [$('simBannerBar'), $('simTrackBar')];
+  $('simBanner').hidden = false; $('simBanner').classList.add('busy'); $('simTrack').hidden = false;
+  $('simBannerText').textContent = text; $('simMsg').textContent = text;
+  bars.forEach(b => { b.classList.toggle('indet', frac == null); b.style.width = frac == null ? '' : `${Math.round(frac * 100)}%`; });
+}
+function simProgressDone(msg) {
+  $('simTrack').hidden = true; $('simBanner').classList.remove('busy');
+  if (msg) { $('simBannerText').textContent = msg; setTimeout(() => { $('simBanner').hidden = true; }, 6000); }
+  else $('simBanner').hidden = true;
+}
+$('simBanner').onclick = () => { $('sim').hidden = false; };
+async function pollSim(id, started, days) {
   const m = await get('/simulations/' + id).catch(() => null);
+  const secs = Math.round((Date.now() - started) / 1000);
   if (!m || m.status === 'running') {
-    $('simMsg').textContent = `Running… ${Math.round((Date.now() - started) / 1000)} s (20,000 particles on the forecast wind, 5 variants; 10 days take about 1 minute, 30 about 5)`;
-    return setTimeout(() => pollSim(id, started), 3000);
+    const p = (m && m.progress) || {phase: 'starting', fraction: 0}, n = m ? (m.spec.sources || []).length : 1;
+    const what = n > 1 ? `${n} sources` : 'the release';
+    if (p.phase === 'computing') {
+      const f = p.fraction || 0, eta = f > 0.05 ? Math.round(secs / f - secs) : null;
+      simProgress(`Simulating ${what}: day ${Math.min(days, Math.floor(f * days) + 1)} of ${days} (${Math.round(f * 100)}%)` +
+                  (eta != null ? `, about ${eta} s left` : '') + ` · ${secs} s`, f);
+    } else if (p.phase === 'merging') simProgress(`Merging and saving the results · ${secs} s`, 1);
+    else simProgress(`Starting the simulation engine and sending it the weather · ${secs} s`, null);
+    return setTimeout(() => pollSim(id, started, days), 1500);
   }
-  if (m.status === 'failed') { $('simMsg').textContent = 'The simulation failed.'; $('simRun').disabled = false; return; }
-  $('simMsg').textContent = ''; $('simRun').disabled = false;
+  $('simRun').disabled = false;
+  if (m.status === 'failed') { simProgressDone('The simulation failed.'); $('simMsg').textContent = 'The simulation failed.'; return; }
+  simProgressDone(); $('simMsg').textContent = '';
   showSimResult(m);
 }
 
