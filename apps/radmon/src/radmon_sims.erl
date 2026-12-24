@@ -1,7 +1,8 @@
 %%% Release simulations ("what if a source were here"): validated, run one at a time as PQCF
 %%% tasks (radmon_sim_task: 5 wind members × 4 batches of particles, through pq_rexec on
 %%% this node or the nodes of plume_exec), merged into the ensemble mean, and kept in ETS
-%%% (the last 10 runs).
+%%% (the last 10 runs), each also saved in the data directory (sims/<id>.bin) and loaded back
+%%% on start, so a restart keeps them and shared ?sim= links keep working.
 %%%
 %%% A run's result:
 %%%   meta    spec, status, times, totals per frame (largest added dose rate, airborne and
@@ -13,7 +14,7 @@
 -module(radmon_sims).
 -behaviour(gen_server).
 
--export([start_link/0, start/1, list/0, get/1, frame/2, validate/1, merge/3]).
+-export([start_link/0, start/1, list/0, get/1, frame/2, particles/1, validate/1, merge/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(TAB, radmon_sims).
@@ -39,6 +40,14 @@ get(Id) ->
     case ets:lookup(?TAB, {meta, Id}) of
         [{_, M}] -> {ok, M};
         []       -> not_found
+    end.
+
+%% Every frame's particles in one JSON document, encoded when the run finished, for playback:
+%% {"t": [unix s...], "frames": [[lat, lng, near-ground 1|0, lat, lng, ...], ...]}
+particles(Id) ->
+    case ets:lookup(?TAB, {particles, Id}) of
+        [{_, Json}] -> {ok, Json};
+        []          -> not_found
     end.
 
 frame(Id, K) ->
@@ -79,7 +88,35 @@ num(_, D) -> D.
 
 init([]) ->
     ets:new(?TAB, [named_table, protected, set, {read_concurrency, true}]),
+    load_saved(),
     {ok, #{running => undefined}}.
+
+dir() -> filename:join(radmon_config:data_dir(), "sims").
+
+%% The saved runs, newest first, up to ?KEEP; older files are removed.
+load_saved() ->
+    Files = lists:reverse(lists:sort([{filelib:last_modified(F), F}
+                                      || F <- filelib:wildcard(filename:join(dir(), "*.bin"))])),
+    {Keep, Drop} = lists:split(min(?KEEP, length(Files)), Files),
+    [file:delete(F) || {_, F} <- Drop],
+    N = length([ok || {_, F} <- Keep, load_one(F) =:= ok]),
+    N > 0 andalso logger:info("[sim] ~b saved simulation(s) loaded", [N]),
+    ok.
+
+load_one(F) ->
+    try
+        {ok, Bin} = file:read_file(F),
+        {Meta, Rows} = binary_to_term(Bin, [safe]),
+        ets:insert(?TAB, [{{meta, maps:get(id, Meta)}, Meta} | Rows]),
+        ok
+    catch _:_ -> file:delete(F), error
+    end.
+
+save(Id) ->
+    [{_, Meta}] = ets:lookup(?TAB, {meta, Id}),
+    Rows = ets:match_object(?TAB, {{frame, Id, '_'}, '_'}) ++ ets:lookup(?TAB, {particles, Id}),
+    ok = filelib:ensure_path(dir()),
+    file:write_file(filename:join(dir(), <<Id/binary, ".bin">>), term_to_binary({Meta, Rows}, [compressed])).
 
 handle_call({start, _}, _From, #{running := R} = S) when R =/= undefined ->
     {reply, {error, busy}, S};
@@ -113,7 +150,9 @@ handle_info({done, Id, Result}, S) ->
     case Result of
         {ok, Frames, Summary} ->
             ets:insert(?TAB, [{{frame, Id, K}, Fr} || {K, Fr} <- lists:enumerate(0, Frames)]),
+            ets:insert(?TAB, {{particles, Id}, playback_json(Frames)}),
             ets:insert(?TAB, {{meta, Id}, maps:merge(Meta, Summary#{status => done, done_at => Now})}),
+            _ = save(Id),
             logger:info("[sim] ~s done in ~b s", [Id, Now - maps:get(created, Meta)]);
         Other ->
             logger:warning("[sim] ~s failed: ~p", [Id, Other]),
@@ -130,9 +169,23 @@ evict() ->
     Old = lists:nthtail(min(?KEEP, length(list())), list()),
     [begin
          ets:delete(?TAB, {meta, I}),
+         ets:delete(?TAB, {particles, I}),
+         file:delete(filename:join(dir(), <<I/binary, ".bin">>)),
          ets:match_delete(?TAB, {{frame, I, '_'}, '_'})
      end || #{id := I} <- Old],
     ok.
+
+-define(PLAYBACK_PARTICLES, 1000).
+
+playback_json(Frames) ->
+    iolist_to_binary(json:encode(#{
+        t => [T || #{t := T} <- Frames],
+        frames => [begin
+                       Ps = maps:get(particles, Fr, []),
+                       Step = max(1, (length(Ps) + ?PLAYBACK_PARTICLES - 1) div ?PLAYBACK_PARTICLES),
+                       lists:append([[round(La * 100) / 100, round(Lo * 100) / 100, In]
+                                     || {I, {La, Lo, In}} <- lists:enumerate(Ps), (I - 1) rem Step =:= 0])
+                   end || Fr <- Frames]})).
 
 public(Spec) ->
     Nu = maps:get(nuclide, Spec),

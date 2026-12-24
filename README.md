@@ -51,7 +51,7 @@ open http://<host>:8110/    # the map; /embed.html, /embed.js, /api/... behind t
 
 ## Release simulations
 
-"Simulate release" on the map: a source (nuclide, activity, duration, height) followed for up to 30 days. 20,000 particles on 5 wind variants (`pq_sde` steps on the forecast wind), with decay, dry deposition and rain washout. A particle crossing the grid's edge leaves, and its activity is counted. Every 3 hours the map shows the particles (near the ground or aloft), the added dose rate or the deposition, with the wind animation at the same moment. Frames after day 11 run on EC46 and are marked as far less certain. A 10-day run takes about 1 minute, a 30-day run about 5.
+"Simulate release" on the map: a source (nuclide, activity, duration, height) followed for up to 30 days. 20,000 particles on 5 wind variants (`pq_sde` steps on the forecast wind), with decay, dry deposition and rain washout. A particle crossing the grid's edge leaves, and its activity is counted. Every 3 hours the map shows the particles (near the ground or aloft), the added dose rate or the deposition, with the wind animation at the same moment. A player bar at the bottom plays the first 3, 10 or 30 days (or the whole run) in 5, 10, 20 or 40 seconds; the particles of every frame are loaded at once and drawn on their own canvas. Closing the panel keeps the simulation on the map. Finished runs are saved in the data volume (the last 10) and survive restarts. Frames after day 11 run on EC46 and are marked as far less certain. A 10-day run takes about 1 minute, a 30-day run about 5.
 
 ## Integration
 

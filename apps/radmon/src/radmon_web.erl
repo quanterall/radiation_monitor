@@ -19,6 +19,7 @@
 %%%   GET  /api/simulations[/:id]   runs, or one run's summary and per-point series
 %%%   GET  /api/simulations/:id/frames/:k   cells [lat, lng, µSv/h, Bq/m3, Bq/m2] and particles
 %%%                                 [lat, lng, 1 near the ground | 0 aloft], every 3 h, up to 30 days
+%%%   GET  /api/simulations/:id/particles   every frame's particles at once (playback)
 -module(radmon_web).
 
 -export([start/0, stop/0]).

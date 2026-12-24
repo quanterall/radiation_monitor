@@ -77,6 +77,11 @@ route(<<"GET">>, [<<"simulations">>, Id], Req) ->
         {ok, M}   -> reply(200, M, Req);
         not_found -> reply(404, #{error => not_found}, Req)
     end;
+route(<<"GET">>, [<<"simulations">>, Id, <<"particles">>], Req) ->
+    case radmon_sims:particles(Id) of
+        {ok, Json} -> cowboy_req:reply(200, #{<<"content-type">> => <<"application/json">>}, Json, Req);
+        not_found  -> reply(404, #{error => not_found}, Req)
+    end;
 route(<<"GET">>, [<<"simulations">>, Id, <<"frames">>, K], Req) ->
     case catch radmon_sims:frame(Id, binary_to_integer(K)) of
         {ok, #{t := T, cells := Cs} = Fr} ->
