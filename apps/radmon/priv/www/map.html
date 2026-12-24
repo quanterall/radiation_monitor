@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Radiation Monitor</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+:root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
+  --l-none:#16a34a;--l-low:#ca8a04;--l-elevated:#ea580c;--l-high:#dc2626;--l-critical:#7e22ce}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa}}
+:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
+#map{position:absolute;inset:0}
+.panel{position:absolute;z-index:1000;background:var(--panel);backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+#top{top:10px;left:50px;right:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+#top h1{font-size:15px;margin:0;font-weight:600}
+#top .meta{color:var(--muted);font-size:12px}
+#time{flex:1;min-width:160px}
+#layers label{margin-right:8px;font-size:12px;white-space:nowrap}
+#detail{right:10px;bottom:24px;width:min(380px,calc(100% - 40px));display:none}
+#detail h2{font-size:15px;margin:0 0 4px}
+#detail .close{float:right;cursor:pointer;border:0;background:none;color:var(--muted);font-size:18px}
+#legend{left:10px;bottom:24px;font-size:12px}
+#legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 8px;vertical-align:-1px}
+.lv{font-weight:600}
+svg text{fill:var(--muted);font-size:10px}
+.embed #legend{display:none}
+@media (max-width:600px){#top{left:10px;top:56px}#top h1{display:none}}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="top" class="panel">
+  <h1>Radiation Monitor</h1>
+  <input id="time" type="range" min="0" max="0" value="0" aria-label="Forecast hour">
+  <span id="timeLabel" class="meta">now</span>
+  <span id="layers">
+    <label><input type="checkbox" data-layer="stations" checked>stations</label>
+    <label><input type="checkbox" data-layer="wind" checked>wind</label>
+    <label><input type="checkbox" data-layer="points" checked>points</label>
+  </span>
+  <span id="status" class="meta"></span>
+</div>
+<div id="legend" class="panel">µSv/h
+  <i style="background:var(--l-none)"></i>≤0.3<i style="background:var(--l-low)"></i>≤0.5
+  <i style="background:var(--l-elevated)"></i>≤1<i style="background:var(--l-high)"></i>≤10
+  <i style="background:var(--l-critical)"></i>&gt;10</div>
+<div id="detail" class="panel"><button class="close" aria-label="Close">×</button><div id="detailBody"></div></div>
+<script>
+(function(){
+const qs = new URLSearchParams(location.search);
+const API = (qs.get('api') || '') + '/api';
+const embed = location.pathname.endsWith('embed.html');
+if (embed) document.body.classList.add('embed');
+if (qs.get('theme')) document.documentElement.dataset.theme = qs.get('theme');
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const lvColor = l => css('--l-' + (l || 'none'));
+const level = u => u > 10 ? 'critical' : u > 1 ? 'high' : u > 0.5 ? 'elevated' : u > 0.3 ? 'low' : 'none';
+const dark = () => document.documentElement.dataset.theme === 'dark' ||
+  (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
+
+const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
+  .setView([+qs.get('lat') || 45, +qs.get('lng') || 15], +qs.get('zoom') || 4);
+L.tileLayer(`https://{s}.basemaps.cartocdn.com/${dark() ? 'dark_all' : 'light_all'}/{z}/{x}/{y}{r}.png`,
+  {attribution: '© OpenStreetMap, © CARTO · data: BfS, Safecast, Radmon.org, Open-Meteo', maxZoom: 12}).addTo(map);
+
+const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerGroup(), plume: L.layerGroup()};
+const want = (qs.get('layers') || 'stations,wind,points').split(',');
+document.querySelectorAll('[data-layer]').forEach(cb => {
+  const k = cb.dataset.layer; cb.checked = want.includes(k);
+  if (cb.checked) layers[k].addTo(map);
+  cb.onchange = () => cb.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+});
+layers.plume.addTo(map);
+
+let times = [], forecasts = [], hourIdx = 0;
+const slider = document.getElementById('time');
+const fmt = t => new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'});
+const get = p => fetch(API + p).then(r => r.ok ? r.json() : Promise.reject(r.status));
+
+async function loadStations() {
+  const st = await get('/stations');
+  layers.stations.clearLayers();
+  st.forEach(s => {
+    const c = L.circleMarker([s.lat, s.lng], {radius: s.excess > 0 ? 6 : 3.5, weight: s.excess > 0 ? 2 : 0,
+      color: css('--fg'), fillColor: lvColor(s.level), fillOpacity: .85});
+    c.bindTooltip(`<b>${s.name}</b> (${s.source})<br>${s.usv_h.toFixed(3)} µSv/h` +
+      (s.baseline != null ? `<br>baseline ${s.baseline.toFixed(3)}` : '') +
+      (s.excess > 0 ? `<br><b>excess +${s.excess.toFixed(3)}</b>` : ''));
+    layers.stations.addLayer(c);
+  });
+  return st.length;
+}
+
+async function loadWind() {
+  const t = times[hourIdx];
+  const w = await get('/wind' + (t ? '?t=' + t : ''));
+  if (!times.length) times = w.times;
+  layers.wind.clearLayers();
+  w.points.forEach(p => {
+    const sp = Math.hypot(p.u, p.v); if (sp < .3) return;
+    const k = .12 * Math.min(1.5, .4 + sp / 10);            // degrees per arrow, grows with speed
+    const ex = p.lat + p.v / sp * k * 3, ey = p.lng + p.u / sp * k * 3 / Math.cos(p.lat * Math.PI / 180);
+    const a = Math.atan2(ex - p.lat, ey - p.lng);
+    const h = k * 1.2, col = sp > 17 ? css('--l-high') : sp > 10 ? css('--l-low') : css('--accent');
+    const head = [[ex - h * Math.sin(a + .5), ey - h * Math.cos(a + .5)], [ex, ey], [ex - h * Math.sin(a - .5), ey - h * Math.cos(a - .5)]];
+    layers.wind.addLayer(L.polyline([[p.lat, p.lng], [ex, ey]], {color: col, weight: 1.5, opacity: .7, interactive: false}));
+    layers.wind.addLayer(L.polyline(head, {color: col, weight: 1.5, opacity: .7, interactive: false}));
+  });
+}
+
+async function loadPlume() {
+  const m = await get('/plume');
+  layers.plume.clearLayers();
+  (m.sources || []).forEach(s => L.circle([s.lat, s.lng], {radius: 25000, color: css('--l-high'), weight: 2,
+    fillOpacity: .15}).bindTooltip(`Plume source: ${s.name}<br>excess +${s.excess.toFixed(3)} µSv/h`).addTo(layers.plume));
+}
+
+async function loadForecasts() {
+  forecasts = await get('/forecasts');
+  drawPoints();
+}
+
+function drawPoints() {
+  layers.points.clearLayers();
+  const t = times[hourIdx];
+  forecasts.forEach(f => {
+    const h = f.hours.find(x => x.t >= (t || 0)) || f.hours[0];
+    const lv = level(h.max);
+    const m = L.marker([f.lat, f.lng], {icon: L.divIcon({className: '', iconSize: null,
+      html: `<div style="transform:translate(-50%,-50%);background:${lvColor(lv)};color:#fff;border-radius:12px;padding:2px 7px;font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005">${f.name} ${h.mean.toFixed(2)}</div>`})});
+    m.on('click', () => showDetail(f));
+    layers.points.addLayer(m);
+  });
+}
+
+function chart(f) {
+  const W = 340, H = 130, P = 26, hs = f.hours;
+  if (hs.length < 2) return '<p class="meta">Forecast pending the wind data.</p>';
+  const ymax = Math.max(.2, ...hs.map(h => h.max)) * 1.15;
+  const x = i => P + i * (W - P - 6) / (hs.length - 1), y = v => H - 16 - v / ymax * (H - 26);
+  const band = hs.map((h, i) => `${x(i)},${y(h.max)}`).join(' ') + ' ' +
+    hs.map((h, i) => `${x(hs.length - 1 - i)},${y(hs[hs.length - 1 - i].min)}`).join(' ');
+  const line = hs.map((h, i) => `${x(i)},${y(h.mean)}`).join(' ');
+  const base = `${x(0)},${y(f.baseline)} ${x(hs.length - 1)},${y(f.baseline)}`;
+  const ticks = [0, ymax / 2, ymax].map(v => `<text x="2" y="${y(v) + 3}">${v.toFixed(2)}</text>`).join('');
+  const xt = hs.filter((_, i) => i % 12 === 0).map(h => `<text x="${x(hs.indexOf(h)) - 10}" y="${H - 3}">${new Date(h.t * 1000).getHours()}h</text>`).join('');
+  const cur = hourIdx < hs.length ? `<line x1="${x(hourIdx)}" x2="${x(hourIdx)}" y1="8" y2="${H - 16}" stroke="${css('--muted')}" stroke-dasharray="2 2"/>` : '';
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="48 hour dose-rate forecast">
+    <polygon points="${band}" fill="${css('--accent')}" opacity=".18"/>
+    <polyline points="${base}" fill="none" stroke="${css('--muted')}" stroke-dasharray="4 3"/>
+    <polyline points="${line}" fill="none" stroke="${css('--accent')}" stroke-width="2"/>${cur}${ticks}${xt}</svg>`;
+}
+
+function showDetail(f) {
+  const p = f.peak;
+  document.getElementById('detailBody').innerHTML = `<h2>${f.name}</h2>
+    <div class="meta">${f.lat.toFixed(3)}, ${f.lng.toFixed(3)} · baseline ${f.baseline.toFixed(3)} µSv/h (${f.baseline_from})</div>
+    ${chart(f)}
+    <div>Peak <span class="lv" style="color:${lvColor(p.level)}">${p.max.toFixed(3)} µSv/h</span> at ${fmt(p.t)} (${p.level})</div>
+    <div class="meta">${f.affected_by.length ? 'Reached by plume from ' + f.affected_by.join(', ') : 'No plume source reaches this point.'}
+    Band: ensemble min–max. Dashed: baseline.</div>`;
+  const d = document.getElementById('detail'); d.style.display = 'block'; d._f = f.id;
+}
+document.querySelector('#detail .close').onclick = () => document.getElementById('detail').style.display = 'none';
+
+slider.oninput = () => {
+  hourIdx = +slider.value;
+  document.getElementById('timeLabel').textContent = times[hourIdx] ? fmt(times[hourIdx]) : 'now';
+  drawPoints(); loadWind().catch(() => {});
+  const d = document.getElementById('detail');
+  if (d.style.display === 'block') { const f = forecasts.find(x => x.id === d._f); if (f) showDetail(f); }
+};
+
+async function refresh() {
+  const st = document.getElementById('status');
+  try {
+    const n = await loadStations();
+    await Promise.all([loadForecasts(), loadPlume(), loadWind().catch(() => {})]);
+    const now = Date.now() / 1000;
+    if (forecasts[0]) times = forecasts[0].hours.map(h => h.t);
+    slider.max = Math.max(0, times.length - 1);
+    if (!slider.dataset.init) { hourIdx = Math.max(0, times.findIndex(t => t >= now - 3600)); slider.value = hourIdx; slider.dataset.init = 1; slider.oninput(); }
+    st.textContent = `${n} stations`;
+    const focus = qs.get('point'); if (focus) { const f = forecasts.find(x => x.id === focus); if (f) showDetail(f); }
+  } catch (e) { st.textContent = 'data unavailable'; }
+}
+refresh(); setInterval(refresh, 5 * 60 * 1000);
+})();
+</script>
+</body>
+</html>

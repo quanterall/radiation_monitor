@@ -1,0 +1,83 @@
+# Radiation Monitor
+
+Radiation monitoring and 48-hour dose-rate prediction for selected points across Europe and the Mediterranean.
+Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
+- **PQCF** (`pq`, pinned commit): the puff trajectories are integrated with `pq_integrators:dopri5`, and the plume work runs as `pq_task`s through `pq_rexec`, on this node or spread over others (`plume_exec`). PQCF is loaded as a library, not started: its application requires the Rust NIF, which these modules don't use.
+- **eagent-swarm-engine** (`ese` v0.7.0): one light owner per prediction point, stepped by eSE's realtime clock (one step a minute). Points are grouped under regional cluster managers. Alerts are actuations decided by eSE's Safety Validator.
+- **cowboy** for HTTP.
+
+## What it does
+
+1. **Collects dose rates** from public sources, each polled on its own interval:
+   - BfS ODL (Germany, about 1,570 official stations, hourly)
+   - Radmon.org (about 250 citizen stations in the region)
+   - Safecast is implemented (`radmon_src_safecast`) but not polled: its API has no European data newer than 2017.
+   - EURDEP is excluded. Its data can't be reused without the providers' written agreement.
+2. **Learns each station's baseline:** the median of its history, kept in `data/station_hist.dets` so a restart doesn't need a new warm-up. It flags any **excess** above the baseline's noise.
+3. **Fetches the wind forecast:** hourly wind (10 m and 850 hPa), precipitation and cloud cover from Open-Meteo, on a 3° grid of 360 points, 72 h ahead, refreshed every 3 h.
+4. **Predicts, for each selected point (an eSE entity):** baseline + rain washout (radon progeny) + plume. The plume is carried by Lagrangian puffs on the forecast wind, released from stations whose excess is official or corroborated. It runs as a 5-member wind ensemble, giving a mean and a min–max band.
+
+5. **Alerts through eSE:** a point whose forecast reaches "low" or above, or that a plume reaches, raises a limit alert and becomes degraded. Its procedure `alert-on-forecast` proposes `publish_alert` when the forecast level rises. eSE's Safety Validator decides it with `radmon_alert_rules`: a minimum level, and no repeat at the same or a lower level within 6 h. Each regional manager aggregates its points and opens an incident when any are degraded.
+
+The model is screening-level and documented in `radmon_dispersion.erl`. It is not a regulatory dispersion model, because no source term or nuclide is known.
+
+## Run
+
+```sh
+rebar3 compile
+RADMON_ADMIN_TOKEN=secret rebar3 shell          # or: rebar3 release
+open http://localhost:8090/
+rebar3 eunit
+```
+
+## API
+
+| | |
+|---|---|
+| `GET /api/health`, `/api/sources` | status |
+| `GET /api/stations` | readings, baseline, excess, level |
+| `GET /api/wind?t=UNIX` | wind grid at the nearest forecast hour |
+| `GET /api/plume` | current plume sources and model run |
+| `GET /api/points`, `POST /api/points` `{"name","lat","lng"}`, `DELETE /api/points/:id` | the selected points (writes need `Authorization: Bearer $RADMON_ADMIN_TOKEN`) |
+| `GET /api/forecasts`, `/api/forecasts/:id` | hourly `mean/min/max/base/rain/plume`, `peak`, `affected_by` |
+| `GET /api/alerts` | alerts published through eSE's Safety Validator (latest 200) |
+| `GET /api/regions` | each regional eSE cluster manager's latest aggregate and incident |
+
+## Embedding (TechUpgrade tenant, Averato messenger, any page)
+
+```html
+<div data-radmon data-lat="43" data-lng="24" data-zoom="6" data-layers="stations,wind,points"
+     data-point="<point id>" style="height:480px"></div>
+<script src="https://<host>/embed.js" async></script>
+```
+
+Or use an iframe of `/embed.html?lat=…&lng=…&zoom=…&layers=…&point=…&theme=dark`.
+The `frame_ancestors` setting in `config/sys.config` limits which sites may embed it.
+
+## Layout
+
+```
+radmon_sup (rest_for_one)
+  radmon_stations       sources → baselines, excess, plume sources
+  radmon_wind           Open-Meteo forecast field (persistent_term)
+  radmon_plume          a PQCF task per (ensemble member, source) → puff tracks (ETS)
+  ese_sup               eSE: owners in 8 partitions, steppers, Safety Validator shards, managers
+  radmon_swarm          eSE realtime clock + 8 regional cluster managers; alert log
+  radmon_points         selected points (dets) → ese:start_entity, one radmon_point_entity each
+radmon_dispersion       stability, σ growth, depletion; trajectories by pq_integrators:dopri5
+radmon_plume_task       the pq_task behaviour
+radmon_forecast         a point's forecast (pure)
+radmon_point_entity     the ese_entity domain
+radmon_alert_rules      the ese_rules domain
+radmon_web / radmon_h_api / radmon_h_headers   cowboy
+```
+
+## Still to do
+
+- **Spreading work over the DGX nodes:** set `plume_exec` to `{nodes, [...]}`, with `{pq, [{task_modules, [radmon_plume_task]}]}` on each node. The wind field then travels with every task; moving it to `pq_rstore` by key is the next step for that.
+- **eagent owners:** eSE's `agent` setting, which gives each regional manager or point an eagent that analyses its incidents. Right now incidents use eSE's no-model path, `incident_rules/1`.
+- **Durable eSE store:** set `store_dir` so owners' state, including the last alert per point, survives restarts.
+- **More sources:** add other national networks with licences that allow reuse, plus a Safecast real-time endpoint.
+- **Notifications:** push `radmon_alerts:publish/3` to Averato messenger.
+- **Scenarios:** a what-if source injection for demos and exercises.
+- **PQCF:** `pq_app` requires the NIF although `native/build.sh` says the pure-Erlang modules work without it. Worth raising upstream.
