@@ -22,7 +22,10 @@
 -define(BATCHES, 4).
 -define(PARTICLES_PER_BATCH, 1000).
 -define(ARRIVAL_USVH, 0.01).
--define(MIN_CELL_USVH, 1.0e-6).
+%% Cells kept: down to 10^-6 of what a 1 PBq release gives near its source, scaled with the
+%% activity, so a small release still shows its whole plume.
+-define(MIN_CELL_USVH_PER_PBQ, 1.0e-6).
+-define(MIN_CELL_BQM2_PER_PBQ, 1.0).
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
@@ -146,13 +149,15 @@ run(Field, Spec) ->
              || {Mi, Mem} <- Members, B <- lists:seq(1, ?BATCHES)],
     Results = pq_rexec:map(Tasks, application:get_env(radmon, plume_exec, local),
                            #{task_timeout => 1_800_000}),
-    Frames = merge(Results, length(Members), maps:get(nuclide, Spec)),
+    Frames = merge(Results, length(Members), maps:get(nuclide, Spec), maps:get(activity_bq, Spec) / 1.0e15),
     {ok, Frames, summary(Frames)}.
 
 %% Ensemble mean per frame: the tasks' cell values summed, over the number of members.
 %% A task's air is already a concentration (Bq/m^3); its ground is the activity in the cell
 %% (Bq), made Bq/m^2 here.
-merge(Results, NM, #{dcf_air := Fa, dcf_ground := Fg}) ->
+merge(Results, NM, Nu) -> merge(Results, NM, Nu, 1.0).
+
+merge(Results, NM, #{dcf_air := Fa, dcf_ground := Fg}, Pbq) ->
     [begin
          Frs = [lists:nth(K, R) || R <- Results],
          Sum = fun(Key) -> lists:foldl(fun(Fr, Acc) ->
@@ -163,7 +168,7 @@ merge(Results, NM, #{dcf_air := Fa, dcf_ground := Fg}) ->
              A = maps:get(C, Air, 0.0) / NM,
              G = maps:get(C, Ground, 0.0) / NM / radmon_sim_task:cell_area(C),
              Dose = (A * Fa + G * Fg) * 3.6e9,
-             case Dose >= ?MIN_CELL_USVH orelse G >= 1.0 of
+             case Dose >= ?MIN_CELL_USVH_PER_PBQ * Pbq orelse G >= ?MIN_CELL_BQM2_PER_PBQ * Pbq of
                  true -> {La, Lo} = radmon_sim_task:cell_center(C), [{La, Lo, Dose, A, G} | Acc];
                  false -> Acc
              end
@@ -175,6 +180,7 @@ merge(Results, NM, #{dcf_air := Fa, dcf_ground := Fg}) ->
 
 summary(Frames) ->
     FrameStats = [#{t => T, max_usvh => lists:max([0.0 | [D || {_, _, D, _, _} <- Cs]]),
+                    max_bqm2 => lists:max([0.0 | [G || {_, _, _, _, G} <- Cs]]),
                     airborne_bq => Ab, deposited_bq => Dp, cells => length(Cs)}
                   || #{t := T, cells := Cs, airborne_bq := Ab, deposited_bq := Dp} <- Frames],
     Points = [point_series(P, Frames) || P <- radmon_points:list()],

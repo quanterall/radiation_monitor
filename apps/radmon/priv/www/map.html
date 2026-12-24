@@ -470,8 +470,18 @@ slider.oninput = () => {
 // Its own colour ramp, one hue light → dark (dark → light in the dark theme), on a log
 // scale: the added dose rate or deposition of a hypothetical release, kept apart from the
 // measured dose scale.
-const SIM_SCALES = {dose: {lo: 1e-4, hi: 10, ticks: [1e-4, 1e-2, 1, 10], unit: 'µSv/h added', idx: 2},
-                    dep: {lo: 1, hi: 1e6, ticks: [1, 1e2, 1e4, 1e6], unit: 'Bq/m² on the ground', idx: 4}};
+// Each run sets its own range: from its largest value down five decades, so a small release
+// shows its plume as clearly as a large one (the legend gives the numbers).
+const SIM_SCALES = {dose: {lo: 1e-4, hi: 10, unit: 'µSv/h added', idx: 2, key: 'max_usvh'},
+                    dep: {lo: 1, hi: 1e6, unit: 'Bq/m² on the ground', idx: 4, key: 'max_bqm2'}};
+function simRange(m) {
+  for (const sc of Object.values(SIM_SCALES)) {
+    const top = Math.max(...m.frames.map(f => f[sc.key] || 0));
+    sc.hi = top > 0 ? 10 ** Math.ceil(Math.log10(top)) : 1;
+    sc.lo = sc.hi / 1e5;
+    sc.ticks = [0, 1, 2, 3, 4, 5].map(i => sc.lo * 10 ** i);
+  }
+}
 function simColor(v, sc) {
   const st = ['--s0', '--s1', '--s2', '--s3', '--s4'].map(n => hex(css(n)));
   const f = Math.max(0, Math.min(1, (Math.log10(v) - Math.log10(sc.lo)) / (Math.log10(sc.hi) - Math.log10(sc.lo))));
@@ -543,6 +553,10 @@ async function showSimResult(m) {
   $('simInfo').innerHTML = `${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq over ${(+s.release_hours).toFixed(1)} h, ` +
     `from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; starts ${fmt(s.t0)}.`;
   $('simFrame').max = m.frames.length - 1;
+  simRange(m);
+  const peak = Math.max(...m.frames.map(f => f.max_usvh || 0));
+  $('simInfo').innerHTML += ` Largest added dose rate: <b>${fmtNum(peak)} µSv/h</b>` +
+    (peak < 0.05 ? ' (below natural background, 0.05–0.3 µSv/h).' : peak < 0.3 ? ' (within the range of natural background).' : ' (above natural background).');
   if (!sim.src) sim.src = L.marker([s.lat, s.lng], {icon: L.divIcon({className: '', iconSize: null,
     html: '<div class="pt" style="--bg:#7a3bbf;--ink:#fff">☢ source</div>'})}).addTo(map);
   drawSimLegend(); simPointsTable(); await simGo(Math.min(8, m.frames.length - 1));
@@ -551,16 +565,16 @@ function drawSimLegend() {
   const sc = SIM_SCALES[$('simView').value], W = 220, lo = Math.log10(sc.lo), hi = Math.log10(sc.hi);
   $('simBar').style.background = 'linear-gradient(90deg,' + Array.from({length: 9}, (_, i) =>
     simColor(10 ** (lo + i / 8 * (hi - lo)), sc) + ` ${i / 8 * 100}%`).join(',') + ')';
-  $('simTicks').innerHTML = sc.ticks.map(v => `<span style="left:${((Math.log10(v) - lo) / (hi - lo) * W).toFixed(0)}px">${v >= 1 ? v : v.toExponential(0)}</span>`).join('');
+  $('simTicks').innerHTML = sc.ticks.filter((_, i) => i % 2 === 0 || sc.ticks.length < 4).map(v => `<span style="left:${((Math.log10(v) - lo) / (hi - lo) * W).toFixed(0)}px">${v >= 0.01 && v < 1e4 ? +v.toPrecision(2) : v.toExponential(0)}</span>`).join('');
   $('simUnitLbl').textContent = sc.unit;
 }
 function simPointsTable() {
-  const k = sim.k, pts = (sim.meta.points || []).filter(p => p.peak_usvh >= 1e-4)
+  const k = sim.k, lo = SIM_SCALES.dose.lo, pts = (sim.meta.points || []).filter(p => p.peak_usvh >= lo)
     .sort((a, b) => b.peak_usvh - a.peak_usvh).slice(0, 8);
   $('simPoints').innerHTML = pts.length ? `<table><tr><th>Point</th><th class="n">now µSv/h</th><th class="n">peak</th><th>arrives</th></tr>` +
     pts.map(p => `<tr><td>${esc(p.name)}</td><td class="n">${fmtNum(p.usvh[k] || 0)}</td><td class="n">${fmtNum(p.peak_usvh)}</td>` +
       `<td>${p.arrival_t ? '+' + Math.round((p.arrival_t - sim.meta.spec.t0) / 3600) + ' h' : '–'}</td></tr>`).join('') + '</table>'
-    : '<p class="meta">No forecast point gets more than 0.0001 µSv/h added.</p>';
+    : `<p class="meta">No forecast point gets more than ${fmtNum(lo)} µSv/h added.</p>`;
 }
 async function simGo(k) {
   sim.k = k; $('simFrame').value = k;
