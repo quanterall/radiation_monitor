@@ -7,9 +7,8 @@ field() ->
     Lons = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
     T0 = 1_800_000_000 - 1_800_000_000 rem 3600,
     Ts = [T0 + H * 3600 || H <- lists:seq(0, 24)],
-    Row = list_to_tuple([{10.0, 0.0, 0.0, 95.0, 12.0} || _ <- Lats, _ <- Lons]),
-    #{lats => list_to_tuple(Lats), lons => list_to_tuple(Lons), times => list_to_tuple(Ts),
-      data => list_to_tuple([Row || _ <- Ts]), fetched_at => T0}.
+    Row = [{10.0, 0.0, 0.0, 95.0, 12.0} || _ <- Lats, _ <- Lons],
+    radmon_wind:make(Lats, Lons, Ts, fun(_) -> Row end).
 
 opts() -> #{sigma_y0 => 5000.0, sigma_z0 => 200.0, depletion_tau_h => 48.0}.
 

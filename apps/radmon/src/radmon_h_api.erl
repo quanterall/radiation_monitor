@@ -60,8 +60,42 @@ route(<<"GET">>, [<<"alerts">>], Req) ->
     reply(200, radmon_alerts:recent(200), Req);
 route(<<"GET">>, [<<"regions">>], Req) ->
     reply(200, [region(R) || R <- radmon_swarm:regions()], Req);
+route(<<"GET">>, [<<"nuclides">>], Req) ->
+    reply(200, [maps:with([id, name, half_life_s], N) || N <- radmon_nuclides:all()], Req);
+route(<<"GET">>, [<<"simulations">>], Req) ->
+    reply(200, [maps:without([frames, points], M) || M <- radmon_sims:list()], Req);
+route(<<"POST">>, [<<"simulations">>], Req0) ->
+    {ok, Body, Req} = cowboy_req:read_body(Req0),
+    Params = try json:decode(Body) catch _:_ -> bad end,
+    case radmon_sims:start(Params) of
+        {ok, Meta}        -> reply(202, Meta, Req);
+        {error, busy}     -> reply(429, #{error => <<"a simulation is already running">>}, Req);
+        {error, Why}      -> reply(400, #{error => Why}, Req)
+    end;
+route(<<"GET">>, [<<"simulations">>, Id], Req) ->
+    case radmon_sims:get(Id) of
+        {ok, M}   -> reply(200, M, Req);
+        not_found -> reply(404, #{error => not_found}, Req)
+    end;
+route(<<"GET">>, [<<"simulations">>, Id, <<"frames">>, K], Req) ->
+    case catch radmon_sims:frame(Id, binary_to_integer(K)) of
+        {ok, #{t := T, cells := Cs}} ->
+            reply(200, #{t => T, cells => [[r(La, 2), r(Lo, 2), sig(D), sig(A), sig(G)]
+                                           || {La, Lo, D, A, G} <- Cs]}, Req);
+        _ -> reply(404, #{error => not_found}, Req)
+    end;
 route(_, _, Req) ->
     reply(404, #{error => not_found}, Req).
+
+r(X, N) -> P = math:pow(10, N), round(X * P) / P.
+
+%% Three significant digits: the cells span many orders of magnitude.
+sig(+0.0) -> 0;
+sig(X) when X == 0 -> 0;
+sig(X) ->
+    E = floor(math:log10(abs(X))) - 2,
+    P = math:pow(10, -E),
+    round(X * P) / P.
 
 %% A regional cluster manager's latest aggregate and incident (eSE).
 region(R) ->

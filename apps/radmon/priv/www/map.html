@@ -10,9 +10,10 @@
 :root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
   --l-none:#86c5ef;--l-low:#e4e2dc;--l-elevated:#f2a65e;--l-high:#d9412b;--l-critical:#7f0f14;
   --wind:30,40,60;
+  --s0:#f1e6fb;--s1:#d3b4f0;--s2:#a974dc;--s3:#7a3bbf;--s4:#4a1386;
   --t-20:#5b3fb8;--t-5:#2a7fae;--t10:#1f9a6b;--t20:#8b9e14;--t30:#c48a0c;--t40:#9c5a06}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}}
-:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}}
+:root[data-theme="dark"]{--bg:#121212;--s0:#3a1a5c;--s1:#5e2a93;--s2:#8b4fd0;--s3:#b98ae9;--s4:#ead8fb;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
 #map{position:absolute;inset:0}
 .leaflet-container{background:var(--bg)}
@@ -36,6 +37,24 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 .pt.dot span{display:none}
 #detail .close{float:right;cursor:pointer;border:0;background:none;color:var(--muted);font-size:18px}
 #legend{left:10px;bottom:24px;font-size:12px}
+#sim{left:10px;top:70px;width:min(330px,calc(100% - 40px));max-height:calc(100% - 110px);overflow:auto}
+#sim h2{font-size:15px;margin:0 0 6px}
+#sim label{display:block;font-size:12px;margin:6px 0}
+#sim .row{display:flex;gap:6px;align-items:center}
+#sim input[type=number],#sim select{font:inherit;font-size:13px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px 6px;width:7em}
+#sim select#simNuclide,#sim select#simView{width:100%}
+#simFrame{flex:1}
+#simPoints table{font-size:12px;border-collapse:collapse;width:100%;margin:6px 0;font-variant-numeric:tabular-nums}
+#simPoints th{text-align:left;color:var(--muted);font-weight:400;padding:2px 4px}
+#simPoints td{padding:2px 4px;border-top:1px solid var(--line)}
+#simPoints td.n{text-align:right}
+.btn{font:inherit;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:3px 9px;cursor:pointer}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn:disabled{opacity:.5;cursor:default}
+.placing .leaflet-container,.placing #map{cursor:crosshair}
+#sim .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
+#sim .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
+#sim .ticks span{position:absolute;transform:translateX(-50%)}
 #legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
 #legend .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
 #legend .ticks span{position:absolute;transform:translateX(-50%)}
@@ -72,10 +91,37 @@ svg text{fill:var(--muted);font-size:10px}
       <option value="speed">by speed</option><option value="temp">by temperature</option>
     </select></label>
   </span>
+  <button id="simBtn" class="btn" type="button">Simulate release</button>
   <span id="status" class="meta"></span>
 </div>
 <div id="legend" class="panel">Dose rate, µSv/h<div class="bar" id="legendBar"></div><div class="ticks" id="legendTicks"></div>
   <div id="windLegend"></div></div>
+<div id="sim" class="panel" hidden>
+  <button class="close" id="simClose" aria-label="Close simulation">×</button>
+  <h2>Release simulation</h2>
+  <div id="simForm">
+    <p class="meta" id="simWhere">Click the map where the source is.</p>
+    <label>Nuclide <select id="simNuclide"></select></label>
+    <label>Activity released <span class="row"><input id="simQ" type="number" min="1" step="any" value="1">
+      <select id="simUnit"><option value="1e9">GBq</option><option value="1e12" selected>TBq</option><option value="1e15">PBq</option></select></span></label>
+    <label>Release over <span class="row"><input id="simRel" type="number" min="0" max="240" value="6"> hours</span></label>
+    <label>Release height <span class="row"><input id="simH" type="number" min="0" max="3000" value="50"> m</span></label>
+    <label>Follow for <span class="row"><input id="simDays" type="number" min="1" max="10" value="10"> days</span></label>
+    <button id="simRun" class="btn primary" type="button" disabled>Run simulation</button>
+    <p class="meta" id="simMsg"></p>
+  </div>
+  <div id="simResult" hidden>
+    <p class="meta" id="simInfo"></p>
+    <div class="row"><button id="simPlay" class="btn" type="button" aria-label="Play">▶</button>
+      <input id="simFrame" type="range" min="0" max="0" value="0" aria-label="Simulation time">
+      <span id="simTime" class="meta"></span></div>
+    <label>Show <select id="simView"><option value="dose">added dose rate</option><option value="dep">ground deposition</option></select></label>
+    <div class="meta" id="simUnitLbl"></div><div class="bar" id="simBar"></div><div class="ticks" id="simTicks"></div>
+    <div id="simPoints"></div>
+    <p class="meta">Hypothetical release, screening-level model (Lagrangian particles on the Open-Meteo forecast, 5 wind variants, FGR-12 dose coefficients). Not an official assessment.</p>
+    <button id="simNew" class="btn" type="button">New simulation</button>
+  </div>
+</div>
 <div id="detail" class="panel"><button class="close" aria-label="Close">×</button><div id="detailBody"></div></div>
 <div id="readout" class="panel" aria-live="polite"></div>
 <script>
@@ -419,6 +465,128 @@ slider.oninput = () => {
   const d = document.getElementById('detail');
   if (d.style.display === 'block') { const f = forecasts.find(x => x.id === d._f); if (f) showDetail(f); }
 };
+
+// ── Release simulation ───────────────────────────────────────────────────
+// Its own colour ramp, one hue light → dark (dark → light in the dark theme), on a log
+// scale: the added dose rate or deposition of a hypothetical release, kept apart from the
+// measured dose scale.
+const SIM_SCALES = {dose: {lo: 1e-4, hi: 10, ticks: [1e-4, 1e-2, 1, 10], unit: 'µSv/h added', idx: 2},
+                    dep: {lo: 1, hi: 1e6, ticks: [1, 1e2, 1e4, 1e6], unit: 'Bq/m² on the ground', idx: 4}};
+function simColor(v, sc) {
+  const st = ['--s0', '--s1', '--s2', '--s3', '--s4'].map(n => hex(css(n)));
+  const f = Math.max(0, Math.min(1, (Math.log10(v) - Math.log10(sc.lo)) / (Math.log10(sc.hi) - Math.log10(sc.lo))));
+  const x = f * (st.length - 1), i = Math.min(st.length - 2, Math.floor(x)), g = x - i;
+  return `rgb(${st[i].map((c, k) => Math.round(c + g * (st[i + 1][k] - c))).join(',')})`;
+}
+const fmtNum = v => v >= 1e4 || v < 1e-2 ? v.toExponential(1) : v.toPrecision(3);
+const sim = {layer: L.layerGroup().addTo(map), src: null, nuclides: [], id: null, meta: null,
+             frames: {}, k: 0, playing: 0, placing: false};
+const $ = id => document.getElementById(id);
+
+async function openSim() {
+  $('sim').hidden = false;
+  if (!sim.nuclides.length) {
+    sim.nuclides = await get('/nuclides');
+    $('simNuclide').innerHTML = sim.nuclides.map(n => `<option value="${esc(n.id)}">${esc(n.name)}</option>`).join('');
+  }
+  showSimForm();
+}
+function showSimForm() {
+  $('simForm').hidden = false; $('simResult').hidden = true;
+  sim.placing = true; document.body.classList.add('placing');
+  $('simWhere').textContent = sim.src ? `Source at ${sim.src.getLatLng().lat.toFixed(3)}, ${sim.src.getLatLng().lng.toFixed(3)} (click the map to move it)` : 'Click the map where the source is.';
+}
+function closeSim() {
+  $('sim').hidden = true; sim.placing = false; document.body.classList.remove('placing');
+  stopPlay(); sim.layer.clearLayers(); if (sim.src) { map.removeLayer(sim.src); sim.src = null; }
+  sim.id = null;
+}
+map.on('click', e => {
+  if (!sim.placing) return;
+  if (sim.src) sim.src.setLatLng(e.latlng);
+  else sim.src = L.marker(e.latlng, {title: 'Release source', icon: L.divIcon({className: '', iconSize: null,
+    html: '<div class="pt" style="--bg:#7a3bbf;--ink:#fff">☢ source</div>'})}).addTo(map);
+  $('simWhere').textContent = `Source at ${e.latlng.lat.toFixed(3)}, ${e.latlng.lng.toFixed(3)} (click the map to move it)`;
+  $('simRun').disabled = false;
+});
+$('simBtn').onclick = openSim;
+$('simClose').onclick = closeSim;
+$('simNew').onclick = () => { stopPlay(); sim.layer.clearLayers(); showSimForm(); };
+
+$('simRun').onclick = async () => {
+  const ll = sim.src.getLatLng();
+  const body = {lat: ll.lat, lng: ll.lng, nuclide: $('simNuclide').value,
+                activity_bq: +$('simQ').value * +$('simUnit').value, release_hours: +$('simRel').value,
+                height_m: +$('simH').value, hours: Math.round(+$('simDays').value * 24)};
+  $('simRun').disabled = true; $('simMsg').textContent = 'Starting…';
+  try {
+    const r = await fetch(API + '/simulations', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
+    const j = await r.json();
+    if (!r.ok) throw new Error(j.error || r.status);
+    pollSim(j.id, Date.now());
+  } catch (e) { $('simMsg').textContent = 'Could not start: ' + String(e.message).replace(/_/g, ' '); $('simRun').disabled = false; }
+};
+async function pollSim(id, started) {
+  const m = await get('/simulations/' + id).catch(() => null);
+  if (!m || m.status === 'running') {
+    $('simMsg').textContent = `Running… ${Math.round((Date.now() - started) / 1000)} s (particles on the 10-day forecast, 5 wind variants)`;
+    return setTimeout(() => pollSim(id, started), 3000);
+  }
+  if (m.status === 'failed') { $('simMsg').textContent = 'The simulation failed.'; $('simRun').disabled = false; return; }
+  $('simMsg').textContent = ''; $('simRun').disabled = false;
+  showSimResult(m);
+}
+async function showSimResult(m) {
+  sim.id = m.id; sim.meta = m; sim.frames = {}; sim.placing = false; document.body.classList.remove('placing');
+  $('simForm').hidden = true; $('simResult').hidden = false;
+  const s = m.spec;
+  $('simInfo').innerHTML = `${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq over ${(+s.release_hours).toFixed(1)} h, ` +
+    `from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; starts ${fmt(s.t0)}.`;
+  $('simFrame').max = m.frames.length - 1;
+  if (!sim.src) sim.src = L.marker([s.lat, s.lng], {icon: L.divIcon({className: '', iconSize: null,
+    html: '<div class="pt" style="--bg:#7a3bbf;--ink:#fff">☢ source</div>'})}).addTo(map);
+  drawSimLegend(); simPointsTable(); await simGo(Math.min(8, m.frames.length - 1));
+}
+function drawSimLegend() {
+  const sc = SIM_SCALES[$('simView').value], W = 220, lo = Math.log10(sc.lo), hi = Math.log10(sc.hi);
+  $('simBar').style.background = 'linear-gradient(90deg,' + Array.from({length: 9}, (_, i) =>
+    simColor(10 ** (lo + i / 8 * (hi - lo)), sc) + ` ${i / 8 * 100}%`).join(',') + ')';
+  $('simTicks').innerHTML = sc.ticks.map(v => `<span style="left:${((Math.log10(v) - lo) / (hi - lo) * W).toFixed(0)}px">${v >= 1 ? v : v.toExponential(0)}</span>`).join('');
+  $('simUnitLbl').textContent = sc.unit;
+}
+function simPointsTable() {
+  const k = sim.k, pts = (sim.meta.points || []).filter(p => p.peak_usvh >= 1e-4)
+    .sort((a, b) => b.peak_usvh - a.peak_usvh).slice(0, 8);
+  $('simPoints').innerHTML = pts.length ? `<table><tr><th>Point</th><th class="n">now µSv/h</th><th class="n">peak</th><th>arrives</th></tr>` +
+    pts.map(p => `<tr><td>${esc(p.name)}</td><td class="n">${fmtNum(p.usvh[k] || 0)}</td><td class="n">${fmtNum(p.peak_usvh)}</td>` +
+      `<td>${p.arrival_t ? '+' + Math.round((p.arrival_t - sim.meta.spec.t0) / 3600) + ' h' : '–'}</td></tr>`).join('') + '</table>'
+    : '<p class="meta">No forecast point gets more than 0.0001 µSv/h added.</p>';
+}
+async function simGo(k) {
+  sim.k = k; $('simFrame').value = k;
+  const fr = sim.frames[k] || (sim.frames[k] = await get(`/simulations/${sim.id}/frames/${k}`));
+  if (sim.k !== k) return;
+  const sc = SIM_SCALES[$('simView').value], half = 0.25;
+  sim.layer.clearLayers();
+  fr.cells.forEach(c => {
+    const v = c[sc.idx]; if (!(v >= sc.lo)) return;
+    L.rectangle([[c[0] - half, c[1] - half], [c[0] + half, c[1] + half]], {stroke: false, fillColor: simColor(v, sc),
+      fillOpacity: .7, interactive: true}).bindTooltip(`+${fmtNum(c[2])} µSv/h · air ${fmtNum(c[3])} Bq/m³ · ground ${fmtNum(c[4])} Bq/m²`).addTo(sim.layer);
+  });
+  const st = sim.meta.frames[k];
+  $('simTime').textContent = `+${Math.round((fr.t - sim.meta.spec.t0) / 3600)} h · ${fmt(fr.t)} · max +${fmtNum(st.max_usvh)} µSv/h`;
+  simPointsTable();
+}
+function stopPlay() { clearInterval(sim.playing); sim.playing = 0; $('simPlay').textContent = '▶'; }
+$('simPlay').onclick = () => {
+  if (sim.playing) return stopPlay();
+  $('simPlay').textContent = '❚❚';
+  sim.playing = setInterval(() => { const n = sim.k + 1 > +$('simFrame').max ? 0 : sim.k + 1; simGo(n); }, 700);
+};
+$('simFrame').oninput = () => { stopPlay(); simGo(+$('simFrame').value); };
+$('simView').onchange = () => { drawSimLegend(); simGo(sim.k); };
+// a shared link can open a finished simulation: ?sim=<id>
+if (qs.get('sim')) get('/simulations/' + qs.get('sim')).then(m => { if (m.status === 'done') { $('sim').hidden = false; showSimResult(m); } }).catch(() => {});
 
 async function retryWind() {
   try {

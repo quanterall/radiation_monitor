@@ -23,8 +23,8 @@
 %%% because the forecast is linear in time between them.
 -module(radmon_dispersion).
 
--export([ensemble/0, track/6, stability/3, solar_elevation/3, mixing_height/1,
-         wet_lambda/1, pg_sigmas/2, rain_bump/1]).
+-export([ensemble/0, track/6, stability/3, solar_elevation/3, elevation/3, sun/1,
+         mixing_height/1, wet_lambda/1, pg_sigmas/2, rain_bump/1]).
 
 -define(M_PER_DEG, 111_195.0).
 -define(DEG, 0.017453292519943295).
@@ -124,12 +124,17 @@ rain_bump(P) when P > 0.0 ->
     min(radmon_config:model(rain_bump_max), radmon_config:model(rain_bump_k) * math:sqrt(P));
 rain_bump(_) -> 0.0.
 
-solar_elevation(Lat, Lng, UnixS) ->
+solar_elevation(Lat, Lng, UnixS) -> elevation(Lat, Lng, sun(UnixS)).
+
+%% The sun's declination and the UTC hour at a time, computed once for many places
+%% (a simulation step evaluates thousands of particles at the same time).
+sun(UnixS) ->
     {{Y, Mo, D}, {H, Mi, S}} = calendar:system_time_to_universal_time(UnixS, second),
     Doy = calendar:date_to_gregorian_days(Y, Mo, D) - calendar:date_to_gregorian_days(Y, 1, 1) + 1,
-    Decl = -23.44 * math:cos(2 * math:pi() / 365 * (Doy + 10)) * ?DEG,
-    SolarHour = H + Mi / 60 + S / 3600 + Lng / 15,
-    HA = (SolarHour - 12) * 15 * ?DEG,
+    {-23.44 * math:cos(2 * math:pi() / 365 * (Doy + 10)) * ?DEG, H + Mi / 60 + S / 3600}.
+
+elevation(Lat, Lng, {Decl, UtcHour}) ->
+    HA = (UtcHour + Lng / 15 - 12) * 15 * ?DEG,
     Phi = Lat * ?DEG,
     SinE = math:sin(Phi) * math:sin(Decl) + math:cos(Phi) * math:cos(Decl) * math:cos(HA),
     math:asin(max(-1.0, min(1.0, SinE))) / ?DEG.

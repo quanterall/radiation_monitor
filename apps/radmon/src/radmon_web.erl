@@ -14,6 +14,10 @@
 %%%   GET  /api/forecasts           every point's forecast
 %%%   GET  /api/forecasts/:id       one point's forecast
 %%%   GET  /api/alerts              points whose forecast reaches "low" or carries plume
+%%%   GET  /api/nuclides            nuclides a simulation can release
+%%%   POST /api/simulations         {"lat","lng","nuclide","activity_bq","release_hours","height_m","hours"}
+%%%   GET  /api/simulations[/:id]   runs, or one run's summary and per-point series
+%%%   GET  /api/simulations/:id/frames/:k   cells [lat, lng, µSv/h, Bq/m3, Bq/m2] every 3 h
 -module(radmon_web).
 
 -export([start/0, stop/0]).

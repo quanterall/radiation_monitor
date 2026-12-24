@@ -1,0 +1,77 @@
+%% The release simulation's physics on a uniform 10 m/s westerly: the plume goes east, activity
+%% is conserved (airborne + deposited + decayed = released), a task is reproducible.
+-module(radmon_sim_tests).
+-include_lib("eunit/include/eunit.hrl").
+
+field(Rain) ->
+    Lats = [30.0 + 3.0 * I || I <- lists:seq(0, 14)],
+    Lons = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
+    T0 = 1_800_000_000 - 1_800_000_000 rem 3600,
+    Ts = [T0 + H * 3600 || H <- lists:seq(0, 30)],
+    Row = [{10.0, 0.0, Rain, 95.0, 10.0} || _ <- Lats, _ <- Lons],
+    {T0, radmon_wind:make(Lats, Lons, Ts, fun(_) -> Row end)}.
+
+spec(T0, Nu) ->
+    {ok, N} = radmon_nuclides:get(Nu),
+    #{lat => 45.0, lng => 10.0, t0 => T0, hours => 24, release_s => 3600.0, height_m => 20.0,
+      activity_bq => 1.0e15, nuclide => N}.
+
+run(Field, Spec, Seed) ->
+    radmon_sim_task:run({Field, Spec, {1.0, 0.0}, Seed, 300, 300}, #{home => node()}).
+
+plume_goes_downwind_test() ->
+    {T0, F} = field(0.0),
+    Frames = run(F, spec(T0, <<"cs137">>), {1, 1, 1}),
+    ?assertEqual(9, length(Frames)),                       %% 0, 3, ..., 24 h
+    #{air := Air} = lists:nth(5, Frames),                  %% +12 h: 10 m/s × 12 h ≈ 432 km east
+    {SumW, SumLng} = maps:fold(fun(C, A, {W, L}) ->
+        {_, Lo} = radmon_sim_task:cell_center(C), {W + A, L + A * Lo} end, {0.0, 0.0}, Air),
+    MeanLng = SumLng / SumW,
+    ?assert(MeanLng > 13.5 andalso MeanLng < 16.5).        %% 10°E + ~5.5° (at 45°N), ± turbulence
+
+activity_is_conserved_test() ->
+    {T0, F} = field(2.0),                                  %% rain: washout as well as dry deposition
+    Spec = spec(T0, <<"i131">>),
+    Frames = run(F, Spec, {1, 1, 1}),
+    #{t := T, airborne_bq := Ab, ground := G} = lists:last(Frames),
+    Dep = lists:sum(maps:values(G)),
+    #{half_life_s := Half} = maps:get(nuclide, Spec),
+    %% everything released ~23.5 h before the end on average; deposits decay the same way
+    Expected = 1.0e15 * math:exp(-math:log(2) / Half * (T - T0 - 1800)),
+    ?assert(Dep > 0.05 * Expected),                        %% rain moved a real share down
+    ?assert(abs((Ab + Dep) - Expected) / Expected < 0.02).
+
+reproducible_test() ->
+    {T0, F} = field(0.0),
+    Spec = spec(T0, <<"cs137">>),
+    ?assertEqual(run(F, Spec, {2, 3, 4}), run(F, Spec, {2, 3, 4})),
+    ?assertNotEqual(run(F, Spec, {2, 3, 4}), run(F, Spec, {2, 3, 5})).
+
+noble_gas_never_deposits_test() ->
+    {T0, F} = field(5.0),
+    #{ground := G} = lists:last(run(F, spec(T0, <<"xe133">>), {1, 1, 1})),
+    ?assertEqual(#{}, G).
+
+%% The ensemble mean keeps the totals: over two identical members, deposited and airborne
+%% activity are those of one; ground in Bq/m^2 times the cell areas gives the deposited Bq back.
+merge_keeps_totals_test() ->
+    {T0, F} = field(2.0),
+    Spec = spec(T0, <<"cs137">>),
+    R = run(F, Spec, {1, 1, 1}),
+    #{airborne_bq := Ab, ground := G} = lists:last(R),
+    [_ | _] = Merged = radmon_sims:merge([R, R], 2, maps:get(nuclide, Spec)),
+    #{airborne_bq := MAb, deposited_bq := MDep, cells := Cells} = lists:last(Merged),
+    Dep = lists:sum(maps:values(G)),
+    ?assert(abs(MAb - Ab) / Ab < 1.0e-9),
+    ?assert(abs(MDep - Dep) / Dep < 1.0e-9),
+    ?assert(MDep + MAb < 1.0e15),
+    FromCells = lists:sum([Gm2 * radmon_sim_task:cell_area(radmon_sim_task:cell(La, Lo))
+                           || {La, Lo, _, _, Gm2} <- Cells]),
+    ?assert(abs(FromCells - Dep) / Dep < 0.01).
+
+validate_test() ->
+    Ok = #{<<"lat">> => 42.7, <<"lng">> => 23.3, <<"nuclide">> => <<"cs137">>, <<"activity_bq">> => 1.0e15},
+    ?assertMatch({ok, #{hours := 240, height_m := 50.0}}, radmon_sims:validate(Ok)),
+    ?assertEqual({error, outside_region}, radmon_sims:validate(Ok#{<<"lat">> => -10})),
+    ?assertEqual({error, unknown_nuclide}, radmon_sims:validate(Ok#{<<"nuclide">> => <<"pu239">>})),
+    ?assertEqual({error, activity_out_of_range}, radmon_sims:validate(Ok#{<<"activity_bq">> => 1.0e25})).

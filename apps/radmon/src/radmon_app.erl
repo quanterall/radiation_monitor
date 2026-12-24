@@ -9,6 +9,7 @@ start(_Type, _Args) ->
     %% since starting it requires the Rust NIF, which these modules do not use.
     _ = application:load(pq),
     ok = pq_task:allow(radmon_plume_task),
+    ok = pq_task:allow(radmon_sim_task),
     {ok, Sup} = radmon_sup:start_link(),
     ok = radmon_web:start(),
     {ok, Sup}.
