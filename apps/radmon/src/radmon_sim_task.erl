@@ -59,8 +59,12 @@ new(Field, Spec, Member, Seed, N, PerMember) ->
     Mass = Q / PerMember,
     %% particle: {ReleaseT, Lat, Lng, Z, Activity (Bq), InLayer}
     Ps = [{Start + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
-    #{lats := Lats, lons := Lons} = Field,
-    Box = {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)},
+    Box = case Field of
+              %% the hemisphere: the equator is the edge; longitude wraps
+              #{world := #{lats := WLa}} -> {element(1, WLa), element(tuple_size(WLa), WLa), -1.0e9, 1.0e9};
+              #{lats := Lats, lons := Lons} ->
+                  {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)}
+          end,
     #{spec => Spec, member => Member, ps => Ps, ground => #{}, rand => pq_sde:stream(Seed), frames => [],
       t => T0, left => 0.0, box => Box, last_frame => undefined}.
 
@@ -115,8 +119,9 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, 
             {[Ny, Nx, Nz], Ra1} = pq_sde:normals(3, Ra),
             [La1, Lo1] = pq_sde:split_step(F, B, float(max(T, Tr)), [La, Lo], float(Dt), [Ny, Nx]),
             Zg0 = radmon_terrain:height(Tg, La, Lo),
-            {La2, Lo2} = terrain_move(Tg, {La, Lo}, {max(-89.0, min(89.0, La1)), Lo1}, Zg0 + Z,
-                                      In0 =/= false andalso Z > 0, Wind, max(T, Tr), Sun),
+            {La2, Lo2w} = terrain_move(Tg, {La, Lo}, {max(-89.0, min(89.0, La1)), Lo1}, Zg0 + Z,
+                                       In0 =/= false andalso Z > 0, Wind, max(T, Tr), Sun),
+            Lo2 = wrap_lng(Lo2w),
             {U, V, P, C} = Wind(La2, Lo2, T1),
             H = radmon_dispersion:mixing_height(radmon_dispersion:stability(
                     math:sqrt(U * U + V * V), C, radmon_dispersion:elevation(La2, Lo2, Sun))),
@@ -202,6 +207,10 @@ terrain_move(Tg, {La, Lo} = From, {La1, Lo1} = To, Alt, true, Wind, T, Sun) ->
             end;
         _ -> To
     end.
+
+wrap_lng(L) when L >= 180.0 -> wrap_lng(L - 360.0);
+wrap_lng(L) when L < -180.0 -> wrap_lng(L + 360.0);
+wrap_lng(L) -> L.
 
 cell(La, Lo) -> {floor((La - ?LAT0) / ?CELL), floor((Lo - ?LNG0) / ?CELL)}.
 

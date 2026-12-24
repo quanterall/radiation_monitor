@@ -71,3 +71,23 @@ ec46_continues_the_forecast_test() ->
     ?assert(abs(P - 1.5) < 1.0e-6 andalso abs(C - 80.0) < 1.0e-4),
     %% without EC46 the forecast is unchanged
     ?assertMatch(#{extended_from := null}, radmon_wind:compose(Fc, undefined)).
+
+%% Europe and the hemisphere: Europe's wind inside it, the world's outside, blended across the
+%% outer 3°; the world grid wraps across the date line.
+europe_and_world_test() ->
+    T0 = 1_800_000_000 - 1_800_000_000 rem 3600,
+    Ts = [T0 + H * 3600 || H <- lists:seq(0, 24)],
+    ELa = [12.0 + 3.0 * I || I <- lists:seq(0, 21)], ELo = [-30.0 + 3.0 * I || I <- lists:seq(0, 33)],
+    WLa = [6.0 * I || I <- lists:seq(0, 15)], WLo = [-180.0 + 6.0 * I || I <- lists:seq(0, 59)],
+    E = radmon_wind:make(ELa, ELo, Ts, fun(_) -> [{10.0, 0.0, 0.0, 0.0, 0.0} || _ <- ELa, _ <- ELo] end),
+    %% world: U = -5, except the last column (174°E) at +7, to see the wrap
+    W = radmon_wind:make(WLa, WLo, Ts, fun(_) -> [{case Lo of 174.0 -> 7.0; _ -> -5.0 end, 0.0, 0.0, 0.0, 0.0}
+                                                  || _ <- WLa, Lo <- WLo] end),
+    F = E#{world => W},
+    U = fun(La, Lo) -> element(1, radmon_wind:sample(F, La, Lo, T0 + 1800)) end,
+    ?assert(abs(U(45.0, 20.0) - 10.0) < 1.0e-6),               %% inside Europe
+    ?assert(abs(U(45.0, 120.0) + 5.0) < 1.0e-6),               %% Asia
+    ?assert(abs(U(45.0, 67.5) - 2.5) < 1.0e-4),                %% half-way into Europe's 3° edge
+    ?assert(abs(U(45.0, 177.0) - 1.0) < 1.0e-4),               %% between 174°E (+7) and 180° = -180° (-5)
+    ?assert(abs(U(45.0, -183.0) - 1.0) < 1.0e-4),              %% the same place, written west
+    ?assertEqual(T0 + 24 * 3600, radmon_wind:last_time(F)).

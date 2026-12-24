@@ -24,8 +24,9 @@ route(<<"GET">>, [<<"stations">>], Req) ->
     Fields = [id, source, name, lat, lng, usv_h, ts, quality, baseline, excess, level, country],
     reply(200, [maps:with(Fields, S) || S <- radmon_stations:all()], Req);
 route(<<"GET">>, [<<"wind">>], Req) ->
-    #{t := T} = cowboy_req:match_qs([{t, int, erlang:system_time(second)}], Req),
-    case radmon_wind:grid_at(T) of
+    #{t := T, scope := Scope} = cowboy_req:match_qs([{t, int, erlang:system_time(second)},
+                                                     {scope, [], <<"europe">>}], Req),
+    case radmon_wind:grid_at(T, case Scope of <<"world">> -> world; _ -> europe end) of
         undefined -> reply(503, #{error => <<"wind forecast not loaded yet">>}, Req);
         G         -> reply(200, G, Req)
     end;

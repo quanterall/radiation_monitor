@@ -286,14 +286,26 @@ async function loadStations() {
 
 // ── Wind ──────────────────────────────────────────────────────────────────
 // The forecast grid at the selected hour, bilinear in lat/lng.
-let field = null;
+// Europe's 3° grid where it has the place, the Northern Hemisphere's 6° grid elsewhere
+// (periodic in longitude).
+let field = null, world = null;
 function windAt(lat, lng) {
-  const f = field; if (!f) return null;
-  const fi = (lat - f.lat0) / f.dlat, fj = (lng - f.lng0) / f.dlng;
-  if (fi < 0 || fj < 0 || fi > f.rows - 1 || fj > f.cols - 1) return null;
-  const i = Math.min(f.rows - 2, fi | 0), j = Math.min(f.cols - 2, fj | 0), a = fi - i, b = fj - j;
+  lng = ((lng + 180) % 360 + 360) % 360 - 180;
+  const e = field;
+  if (e && lat >= e.lat0 && lng >= e.lng0 && lat <= e.lat0 + e.dlat * (e.rows - 1) && lng <= e.lng0 + e.dlng * (e.cols - 1))
+    return gridAt(e, lat, lng, false);
+  return world ? gridAt(world, lat, lng, true) : null;
+}
+function gridAt(f, lat, lng, periodic) {
+  const fi = (lat - f.lat0) / f.dlat; let fj = (lng - f.lng0) / f.dlng;
+  if (fi < 0 || fi > f.rows - 1) return null;
+  if (!periodic && (fj < 0 || fj > f.cols - 1)) return null;
+  const i = Math.min(f.rows - 2, fi | 0), a = fi - i;
+  let j, j1, b;
+  if (periodic) { const jf = Math.floor(fj); b = fj - jf; j = ((jf % f.cols) + f.cols) % f.cols; j1 = (j + 1) % f.cols; }
+  else { j = Math.min(f.cols - 2, fj | 0); j1 = j + 1; b = fj - j; }
   const at = (ii, jj) => f.uv[ii * f.cols + jj];
-  const p00 = at(i, j), p01 = at(i, j + 1), p10 = at(i + 1, j), p11 = at(i + 1, j + 1);
+  const p00 = at(i, j), p01 = at(i, j1), p10 = at(i + 1, j), p11 = at(i + 1, j1);
   const mix = k => (p00[k] * (1 - b) + p01[k] * b) * (1 - a) + (p10[k] * (1 - b) + p11[k] * b) * a;
   return [mix(0), mix(1), mix(2)];
 }
@@ -304,10 +316,11 @@ async function loadWind(at) {
   const w = windCache[t] || await get('/wind' + (t ? '?t=' + t : ''));
   if (t) windCache[t] = w;
   if (!times.length) times = w.times;
-  const lats = [...new Set(w.points.map(p => p.lat))].sort((x, y) => x - y);
-  const lngs = [...new Set(w.points.map(p => p.lng))].sort((x, y) => x - y);
-  field = {lat0: lats[0], lng0: lngs[0], dlat: lats[1] - lats[0], dlng: lngs[1] - lngs[0],
-           rows: lats.length, cols: lngs.length, uv: w.points.map(p => [p.u, p.v, p.temp ?? 0])};
+  field = toGrid(w);
+  // the hemisphere around it (once per hour shown; absent until the service has fetched it)
+  const wk = 'world:' + (t || 'now');
+  const ww = windCache[wk] || await get('/wind?scope=world' + (t ? '&t=' + t : '')).catch(() => null);
+  if (ww) { windCache[wk] = ww; world = toGrid(ww); }
   if (reducedMotion) drawArrows(w.points);
 }
 
@@ -342,6 +355,13 @@ function drawWindLegend() {
   } else {
     el.innerHTML = `Wind by speed: faint calm → solid storm`;
   }
+}
+
+function toGrid(w) {
+  const lats = [...new Set(w.points.map(p => p.lat))].sort((x, y) => x - y);
+  const lngs = [...new Set(w.points.map(p => p.lng))].sort((x, y) => x - y);
+  return {lat0: lats[0], lng0: lngs[0], dlat: lats[1] - lats[0], dlng: lngs[1] - lngs[0],
+          rows: lats.length, cols: lngs.length, uv: w.points.map(p => [p.u, p.v, p.temp ?? 0])};
 }
 
 // Static arrows: for people who asked for reduced motion.

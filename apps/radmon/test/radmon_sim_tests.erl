@@ -161,3 +161,20 @@ multi_source_on_ese_test_() ->
         #{manager_totals := #{airborne_bq := MAb}} = Info,
         ?assert(abs(MAb - Ab) / Ab < 0.01)
     end}.
+
+%% Particles cross the date line: released at 175°E in a 20 m/s westerly on the hemisphere grid.
+crosses_the_date_line_test() ->
+    T0 = 1_800_000_000 - 1_800_000_000 rem 3600,
+    Ts = [T0 + H * 3600 || H <- lists:seq(0, 30)],
+    ELa = [30.0 + 3.0 * I || I <- lists:seq(0, 14)], ELo = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
+    WLa = [6.0 * I || I <- lists:seq(0, 15)], WLo = [-180.0 + 6.0 * I || I <- lists:seq(0, 59)],
+    Row = fun(La, Lo) -> [{20.0, 0.0, 0.0, 95.0, 0.0} || _ <- La, _ <- Lo] end,
+    F = (radmon_wind:make(ELa, ELo, Ts, fun(_) -> Row(ELa, ELo) end))#{world => radmon_wind:make(WLa, WLo, Ts, fun(_) -> Row(WLa, WLo) end)},
+    {ok, N} = radmon_nuclides:get(<<"xe133">>),
+    Spec = #{lat => 45.0, lng => 175.0, t0 => T0, hours => 12, release_s => 600.0, height_m => 10.0,
+             activity_bq => 1.0e15, nuclide => N},
+    #{pts := Pts, left_bq := Left} = lists:last(run(F, Spec, {1, 1, 1})),
+    Los = [Lo || {_, Lo, _} <- Pts],
+    ?assert(lists:all(fun(Lo) -> Lo >= -180.0 andalso Lo < 180.0 end, Los)),
+    ?assert(length([x || Lo <- Los, Lo < 0]) > 0.9 * length(Los)),   %% 20 m/s × 12 h ≈ 11° east: past 180°
+    ?assertEqual(0.0, Left).                                          %% nobody left the domain

@@ -157,10 +157,10 @@ handle_call({start, Params}, _From, S) ->
     case {validate(Params), radmon_wind:field()} of
         {{error, _} = E, _} -> {reply, E, S};
         {_, undefined} -> {reply, {error, no_wind_forecast}, S};
-        {{ok, Spec0}, #{times := Ts} = Field} ->
+        {{ok, Spec0}, #{times := _} = Field} ->
             Now = erlang:system_time(second),
             T0 = Now - Now rem 3600,
-            Last = element(tuple_size(Ts), Ts),
+            Last = radmon_wind:last_time(Field),
             Hours = min(maps:get(hours, Spec0), (Last - T0) div 3600),
             Spec = Spec0#{t0 => T0, hours => Hours,
                           sources => [Src#{t0 => T0, hours => Hours} || Src <- maps:get(sources, Spec0)],
