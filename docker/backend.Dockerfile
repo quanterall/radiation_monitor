@@ -1,13 +1,15 @@
 # syntax=docker/dockerfile:1
 # The radmon backend: the Erlang release (cowboy API on :8090).
-# PQCF comes from the team's private Gitea: its token is a build secret (compose: gitea_token),
-# mounted only for the fetch, so it is in no layer of the image.
+# Dependencies come from GitHub, or from a private mirror (GIT_MIRROR build argument) whose token
+# is a build secret (compose: git_token), mounted only for the fetch: in no layer of the image.
 FROM erlang:27 AS build
+ARG GIT_MIRROR=
+ARG GIT_MIRROR_USER=
 WORKDIR /src
 COPY rebar.config rebar.lock ./
-COPY scripts/gitea-auth.sh scripts/
-RUN --mount=type=secret,id=gitea_token \
-    GITEA_TOKEN_FILE=/run/secrets/gitea_token sh scripts/gitea-auth.sh rebar3 get-deps \
+COPY scripts/git-mirror.sh scripts/
+RUN --mount=type=secret,id=git_token,required=false \
+    GIT_MIRROR="$GIT_MIRROR" GIT_MIRROR_USER="$GIT_MIRROR_USER" GIT_TOKEN_FILE=/run/secrets/git_token sh scripts/git-mirror.sh rebar3 get-deps \
  && rebar3 compile --deps_only
 COPY apps apps
 COPY config config
