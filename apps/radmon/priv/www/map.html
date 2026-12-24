@@ -24,6 +24,11 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #layers label{margin-right:8px;font-size:12px;white-space:nowrap}
 #detail{right:10px;bottom:24px;width:min(380px,calc(100% - 40px));display:none}
 #detail h2{font-size:15px;margin:0 0 4px}
+.leaflet-popup-content-wrapper,.leaflet-popup-tip{background:var(--panel);color:var(--fg);backdrop-filter:blur(6px)}
+.stp .meta{color:var(--muted);font-size:12px;margin-bottom:4px}
+.stp table{border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+.stp th{text-align:left;font-weight:400;color:var(--muted);padding:1px 10px 1px 0;white-space:nowrap}
+.stp td{padding:1px 0}
 .pt{transform:translate(-50%,-50%);background:var(--bg);color:var(--ink);border-radius:12px;padding:2px 7px;
     font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005;cursor:pointer}
 .pt i{display:none}
@@ -71,8 +76,8 @@ svg text{fill:var(--muted);font-size:10px}
 </div>
 <div id="legend" class="panel">Dose rate, µSv/h<div class="bar" id="legendBar"></div><div class="ticks" id="legendTicks"></div>
   <div id="windLegend"></div></div>
-<div id="readout" class="panel" aria-live="polite"></div>
 <div id="detail" class="panel"><button class="close" aria-label="Close">×</button><div id="detailBody"></div></div>
+<div id="readout" class="panel" aria-live="polite"></div>
 <script>
 (function(){
 const qs = new URLSearchParams(location.search);
@@ -81,6 +86,8 @@ const embed = location.pathname.endsWith('embed.html');
 if (embed) document.body.classList.add('embed');
 if (qs.get('theme')) document.documentElement.dataset.theme = qs.get('theme');
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+// Text from feeds (station names are chosen by their owners on citizen networks) never goes in as HTML.
+const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 const lvColor = l => css('--l-' + (l || 'none'));
 // Dose-rate colour: light blue (background) → pale neutral at the 0.3 µSv/h threshold → red,
 // interpolated on log10(µSv/h). Stops are the level tokens.
@@ -115,6 +122,7 @@ const dark = () => document.documentElement.dataset.theme === 'dark' ||
 
 const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
   .setView([+qs.get('lat') || 42, +qs.get('lng') || 20], +qs.get('zoom') || 4);
+window.radmonMap = map;     // for host pages (and tests): the Leaflet map
 // Basemap: OpenStreetMap's standard tiles (no key; their policy allows light use like a preview).
 // Production should pass its own tile server: ?tiles=https://tiles.example/{z}/{x}/{y}.png
 L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -138,16 +146,32 @@ const slider = document.getElementById('time');
 const fmt = t => new Date(t * 1000).toLocaleString([], {weekday: 'short', hour: '2-digit', minute: '2-digit'});
 const get = p => fetch(API + p).then(r => r.ok ? r.json() : Promise.reject(r.status));
 
+// Stations: a short tooltip on hover, and on click a popup that stays until closed (or another
+// station is clicked), kept open across the 5-minute refresh.
+let openStation = null;
+function stationPopup(s) {
+  const ago = s.ts ? Math.max(0, Math.round((Date.now() / 1000 - s.ts) / 60)) : null;
+  const row = (k, v) => `<tr><th>${k}</th><td>${v}</td></tr>`;
+  return `<div class="stp"><b>${esc(s.name)}</b><div class="meta">${esc(s.source)}${s.country ? ' · ' + esc(s.country) : ''}</div>
+    <table>${row('Dose rate', `<b>${s.usv_h.toFixed(3)} µSv/h</b> (${esc(s.level)})`)}` +
+    row('Normal level', s.baseline != null ? `${s.baseline.toFixed(3)} µSv/h` : 'still learning') +
+    row('Excess', s.excess > 0 ? `<b>+${s.excess.toFixed(3)} µSv/h</b>` : 'none') +
+    row('Measured', ago == null ? '–' : `${fmt(s.ts)} (${ago < 120 ? ago + ' min' : Math.round(ago / 60) + ' h'} ago)`) +
+    row('Location', `${s.lat.toFixed(3)}, ${s.lng.toFixed(3)}`) +
+    row('Quality', s.quality >= 0.9 ? 'official network' : 'citizen sensor') + `</table></div>`;
+}
 async function loadStations() {
   const st = await get('/stations');
   layers.stations.clearLayers();
   st.forEach(s => {
     const c = L.circleMarker([s.lat, s.lng], {radius: s.excess > 0 ? 6 : 4, weight: s.excess > 0 ? 2 : .75,
       color: s.excess > 0 ? css('--fg') : 'rgba(40,40,40,.45)', fillColor: doseColor(s.usv_h), fillOpacity: .9});
-    c.bindTooltip(`<b>${s.name}</b> (${s.source})<br>${s.usv_h.toFixed(3)} µSv/h` +
-      (s.baseline != null ? `<br>baseline ${s.baseline.toFixed(3)}` : '') +
-      (s.excess > 0 ? `<br><b>excess +${s.excess.toFixed(3)}</b>` : ''));
+    c.bindTooltip(`<b>${esc(s.name)}</b><br>${s.usv_h.toFixed(3)} µSv/h`, {direction: 'top'});
+    c.bindPopup(() => stationPopup(s), {maxWidth: 300, autoPan: true});
+    c.on('popupopen', () => { openStation = s.id; c.closeTooltip(); });
+    c.on('popupclose', () => { if (openStation === s.id) openStation = null; });
     layers.stations.addLayer(c);
+    if (s.id === openStation) setTimeout(() => c.openPopup(), 0);
   });
   return st.length;
 }
@@ -315,7 +339,7 @@ async function loadPlume() {
   const m = await get('/plume');
   layers.plume.clearLayers();
   (m.sources || []).forEach(s => L.circle([s.lat, s.lng], {radius: 25000, color: css('--l-high'), weight: 2,
-    fillOpacity: .15}).bindTooltip(`Plume source: ${s.name}<br>excess +${s.excess.toFixed(3)} µSv/h`).addTo(layers.plume));
+    fillOpacity: .15}).bindTooltip(`Plume source: ${esc(s.name)}<br>excess +${s.excess.toFixed(3)} µSv/h`).addTo(layers.plume));
 }
 
 async function loadForecasts() {
@@ -330,7 +354,7 @@ function drawPoints() {
     const h = f.hours.find(x => x.t >= (t || 0)) || f.hours[0];
     const bg = doseColor(h.max);
     const m = L.marker([f.lat, f.lng], {icon: L.divIcon({className: '', iconSize: null,
-      html: `<div class="pt" style="--bg:${bg};--ink:${inkOn(bg)}"><i></i><span>${f.name} ${h.mean.toFixed(2)}</span></div>`}),
+      html: `<div class="pt" style="--bg:${bg};--ink:${inkOn(bg)}"><i></i><span>${esc(f.name)} ${h.mean.toFixed(2)}</span></div>`}),
       title: `${f.name}: ${h.mean.toFixed(3)} µSv/h`, riseOnHover: true});
     m._prio = h.max;
     m.on('click', () => showDetail(f));
@@ -378,11 +402,11 @@ function chart(f) {
 
 function showDetail(f) {
   const p = f.peak;
-  document.getElementById('detailBody').innerHTML = `<h2>${f.name}</h2>
-    <div class="meta">${f.lat.toFixed(3)}, ${f.lng.toFixed(3)} · baseline ${f.baseline.toFixed(3)} µSv/h (${f.baseline_from})</div>
+  document.getElementById('detailBody').innerHTML = `<h2>${esc(f.name)}</h2>
+    <div class="meta">${f.lat.toFixed(3)}, ${f.lng.toFixed(3)} · baseline ${f.baseline.toFixed(3)} µSv/h (${esc(f.baseline_from)})</div>
     ${chart(f)}
     <div>Peak <span class="lv">${p.max.toFixed(3)} µSv/h</span> at ${fmt(p.t)} (${p.level})</div>
-    <div class="meta">${f.affected_by.length ? 'Reached by plume from ' + f.affected_by.join(', ') : 'No plume source reaches this point.'}
+    <div class="meta">${f.affected_by.length ? 'Reached by plume from ' + esc(f.affected_by.join(', ')) : 'No plume source reaches this point.'}
     Band: ensemble min–max. Dashed: baseline.</div>`;
   const d = document.getElementById('detail'); d.style.display = 'block'; d._f = f.id;
 }

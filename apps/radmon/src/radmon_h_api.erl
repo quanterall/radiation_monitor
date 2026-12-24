@@ -21,7 +21,7 @@ route(<<"GET">>, [<<"health">>], Req) ->
 route(<<"GET">>, [<<"sources">>], Req) ->
     reply(200, radmon_stations:status(), Req);
 route(<<"GET">>, [<<"stations">>], Req) ->
-    Fields = [id, source, name, lat, lng, usv_h, ts, quality, baseline, excess, level],
+    Fields = [id, source, name, lat, lng, usv_h, ts, quality, baseline, excess, level, country],
     reply(200, [maps:with(Fields, S) || S <- radmon_stations:all()], Req);
 route(<<"GET">>, [<<"wind">>], Req) ->
     #{t := T} = cowboy_req:match_qs([{t, int, erlang:system_time(second)}], Req),
