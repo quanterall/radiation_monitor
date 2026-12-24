@@ -1,7 +1,7 @@
-%%% Hourly wind and precipitation forecast over Europe and the Mediterranean, from
-%%% Open-Meteo (free, no key), on a 3° grid: 15 latitudes (30–72°N) × 24 longitudes
-%%% (24°W–45°E) = 360 points, 72 h ahead, refreshed every 3 h (≈2 900 calls a day, under
-%%% the free tier's 10 000).
+%%% Hourly wind, precipitation and temperature forecast over Europe, the Mediterranean and the
+%%% nearest parts of Africa and Asia, from Open-Meteo (free, no key), on a 3° grid:
+%%% 22 latitudes (12–75°N) × 34 longitudes (30°W–69°E) = 748 points, 72 h ahead, refreshed
+%%% every 3 h (≈6 000 calls a day, under the free tier's 10 000).
 %%%
 %%% Transport wind = mean of the 10 m and the 850 hPa wind (a boundary-layer average);
 %%% where 850 hPa is missing (terrain above it), the 10 m wind alone.
@@ -10,7 +10,7 @@
 %%% puff step and every receptor.
 %%%   #{lats, lons :: tuple(float()), times :: tuple(unix s),
 %%%     data :: tuple(per time) of tuple(per point, row-major lat×lon) of
-%%%             {U, V, PrecipMmH, CloudPct}, fetched_at}
+%%%             {U, V, PrecipMmH, CloudPct, Temp2mC}, fetched_at}
 -module(radmon_wind).
 -behaviour(gen_server).
 
@@ -18,8 +18,8 @@
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 -define(URL, "https://api.open-meteo.com/v1/forecast").
--define(LATS, [30.0 + 3.0 * I || I <- lists:seq(0, 14)]).
--define(LONS, [-24.0 + 3.0 * I || I <- lists:seq(0, 23)]).
+-define(LATS, [12.0 + 3.0 * I || I <- lists:seq(0, 21)]).
+-define(LONS, [-30.0 + 3.0 * I || I <- lists:seq(0, 33)]).
 -define(BATCH, 60).
 -define(REFRESH_MS, 3 * 3600 * 1000).
 -define(RETRY_MS, 10 * 60 * 1000).
@@ -29,7 +29,7 @@ start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
 field() -> persistent_term:get(?PT_KEY, undefined).
 
-%% {U, V, Precip, Cloud} at a place and time: bilinear in space, linear in time,
+%% {U, V, Precip, Cloud, Temp} at a place and time: bilinear in space, linear in time,
 %% clamped to the grid and to the forecast window.
 sample(#{lats := Lats, lons := Lons, times := Ts, data := D}, Lat, Lng, T) ->
     {I0, I1, Fi} = locate(Lats, Lat),
@@ -39,9 +39,9 @@ sample(#{lats := Lats, lons := Lons, times := Ts, data := D}, Lat, Lng, T) ->
     Sp = fun(K) ->
         Row = element(K, D),
         At = fun(I, J) -> element((I - 1) * NL + J, Row) end,
-        lerp4(lerp4(At(I0, J0), At(I0, J1), Fj), lerp4(At(I1, J0), At(I1, J1), Fj), Fi)
+        lerp(lerp(At(I0, J0), At(I0, J1), Fj), lerp(At(I1, J0), At(I1, J1), Fj), Fi)
     end,
-    lerp4(Sp(K0), Sp(K1), Fk).
+    lerp(Sp(K0), Sp(K1), Fk).
 
 %% The whole grid at the forecast hour nearest to T, for the map.
 grid_at(T) ->
@@ -52,9 +52,9 @@ grid_at(T) ->
             Row = element(K, D),
             NL = tuple_size(Lons),
             Pts = [begin
-                       {U, V, P, C} = element((I - 1) * NL + J, Row),
+                       {U, V, P, C, Tc} = element((I - 1) * NL + J, Row),
                        #{lat => element(I, Lats), lng => element(J, Lons),
-                         u => r2(U), v => r2(V), precip => r2(P), cloud => round(C)}
+                         u => r2(U), v => r2(V), precip => r2(P), cloud => round(C), temp => r2(Tc)}
                    end || I <- lists:seq(1, tuple_size(Lats)), J <- lists:seq(1, NL)],
             #{time => element(K, Ts), times => tuple_to_list(Ts), fetched_at => F,
               rows => tuple_size(Lats), cols => NL, points => Pts}
@@ -115,7 +115,7 @@ fetch_batch(Coords) ->
     Url = lists:flatten([?URL, "?latitude=", Join([La || {La, _} <- Coords]),
         "&longitude=", Join([Lo || {_, Lo} <- Coords]),
         "&hourly=wind_speed_10m,wind_direction_10m,wind_speed_850hPa,wind_direction_850hPa,"
-        "precipitation,cloud_cover",
+        "precipitation,cloud_cover,temperature_2m",
         "&wind_speed_unit=ms&timeformat=unixtime&timezone=GMT&forecast_days=3"]),
     case radmon_http:get_json(Url, 60_000) of
         {ok, L} when is_list(L), length(L) =:= length(Coords) -> {ok, [hourly(P) || P <- L]};
@@ -125,16 +125,16 @@ fetch_batch(Coords) ->
         Err -> Err
     end.
 
-%% One point's series: {Times, [{U, V, P, C}]}
+%% One point's series: {Times, [{U, V, P, C, T}]}
 hourly(#{<<"hourly">> := H}) ->
     G = fun(K) -> maps:get(K, H, []) end,
     Ts = G(<<"time">>),
-    Rows = lists:zipwith3(fun(S10, D10, {S85, D85, {P, C}}) ->
+    Rows = lists:zipwith3(fun(S10, D10, {S85, D85, {P, C, Tc}}) ->
         {U, V} = transport(S10, D10, S85, D85),
-        {U, V, num(P), num(C)}
+        {U, V, num(P), num(C), num(Tc)}
     end, G(<<"wind_speed_10m">>), G(<<"wind_direction_10m">>),
         lists:zip3(G(<<"wind_speed_850hPa">>), G(<<"wind_direction_850hPa">>),
-                   lists:zip(G(<<"precipitation">>), G(<<"cloud_cover">>)))),
+                   lists:zip3(G(<<"precipitation">>), G(<<"cloud_cover">>), G(<<"temperature_2m">>)))),
     {Ts, Rows}.
 
 transport(S10, D10, S85, D85) ->
@@ -185,9 +185,9 @@ scan(A, X, I) ->
         false -> scan(A, X, I + 1)
     end.
 
-lerp4({A1, B1, C1, D1}, {A2, B2, C2, D2}, F) ->
+lerp(A, B, F) ->
     G = 1.0 - F,
-    {A1 * G + A2 * F, B1 * G + B2 * F, C1 * G + C2 * F, D1 * G + D2 * F}.
+    list_to_tuple([X * G + Y * F || {X, Y} <- lists:zip(tuple_to_list(A), tuple_to_list(B))]).
 
 num(X) when is_number(X) -> float(X);
 num(_) -> 0.0.

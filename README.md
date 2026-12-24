@@ -1,6 +1,6 @@
 # Radiation Monitor
 
-Radiation monitoring and 48-hour dose-rate prediction for selected points across Europe and the Mediterranean.
+Radiation monitoring and 48-hour dose-rate prediction for selected points across Europe, the Mediterranean and the nearest parts of Africa and Asia (12–75°N, 30°W–70°E).
 Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
 - **PQCF** (`pq`, pinned commit): the puff trajectories are integrated with `pq_integrators:dopri5`, and the plume work runs as `pq_task`s through `pq_rexec`, on this node or spread over others (`plume_exec`). PQCF is loaded as a library, not started: its application requires the Rust NIF, which these modules don't use.
 - **eagent-swarm-engine** (`ese` v0.7.0): one light owner per prediction point, stepped by eSE's realtime clock (one step a minute). Points are grouped under regional cluster managers. Alerts are actuations decided by eSE's Safety Validator.
@@ -10,11 +10,11 @@ Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
 
 1. **Collects dose rates** from public sources, each polled on its own interval:
    - BfS ODL (Germany, about 1,570 official stations, hourly)
-   - Radmon.org (about 250 citizen stations in the region)
+   - Radmon.org (citizen stations across the region)
    - Safecast is implemented (`radmon_src_safecast`) but not polled: its API has no European data newer than 2017.
    - EURDEP is excluded. Its data can't be reused without the providers' written agreement.
 2. **Learns each station's baseline:** the median of its history, kept in `data/station_hist.dets` so a restart doesn't need a new warm-up. It flags any **excess** above the baseline's noise.
-3. **Fetches the wind forecast:** hourly wind (10 m and 850 hPa), precipitation and cloud cover from Open-Meteo, on a 3° grid of 360 points, 72 h ahead, refreshed every 3 h.
+3. **Fetches the wind forecast:** hourly wind (10 m and 850 hPa), precipitation, cloud cover and 2 m temperature from Open-Meteo, on a 3° grid of 748 points, 72 h ahead, refreshed every 3 h.
 4. **Predicts, for each selected point (an eSE entity):** baseline + rain washout (radon progeny) + plume. The plume is carried by Lagrangian puffs on the forecast wind, released from stations whose excess is official or corroborated. It runs as a 5-member wind ensemble, giving a mean and a min–max band.
 
 5. **Alerts through eSE:** a point whose forecast reaches "low" or above, or that a plume reaches, raises a limit alert and becomes degraded. Its procedure `alert-on-forecast` proposes `publish_alert` when the forecast level rises. eSE's Safety Validator decides it with `radmon_alert_rules`: a minimum level, and no repeat at the same or a lower level within 6 h. Each regional manager aggregates its points and opens an incident when any are degraded.
@@ -75,7 +75,7 @@ radmon_sup (rest_for_one)
   radmon_wind           Open-Meteo forecast field (persistent_term)
   radmon_plume          a PQCF task per (ensemble member, source) → puff tracks (ETS)
   ese_sup               eSE: owners in 8 partitions, steppers, Safety Validator shards, managers
-  radmon_swarm          eSE realtime clock + 8 regional cluster managers; alert log
+  radmon_swarm          eSE realtime clock + 11 regional cluster managers; alert log
   radmon_points         selected points (dets) → ese:start_entity, one radmon_point_entity each
 radmon_dispersion       stability, σ growth, depletion; trajectories by pq_integrators:dopri5
 radmon_plume_task       the pq_task behaviour

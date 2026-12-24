@@ -29,7 +29,7 @@ frame_ancestors() -> application:get_env(radmon, frame_ancestors, <<"*">>).
 
 region() ->
     application:get_env(radmon, region,
-                        #{lat_min => 28.0, lat_max => 72.0, lng_min => -25.0, lng_max => 45.0}).
+                        #{lat_min => 12.0, lat_max => 75.0, lng_min => -30.0, lng_max => 70.0}).
 
 in_region(Lat, Lng) ->
     #{lat_min := A, lat_max := B, lng_min := C, lng_max := D} = region(),

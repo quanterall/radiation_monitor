@@ -42,7 +42,7 @@ track(Field, {Lat, Lng}, T0, TEnd, {SpeedF, DirOff}, Opts) ->
     InvTau = 1 / (maps:get(depletion_tau_h, Opts) * 3600),
     R = DirOff * ?DEG,
     Wind = fun(La, Lo, T) ->
-        {U0, V0, P, C} = radmon_wind:sample(Field, La, Lo, T),
+        {U0, V0, P, C, _} = radmon_wind:sample(Field, La, Lo, T),
         {(U0 * math:cos(R) + V0 * math:sin(R)) * SpeedF,
          (-U0 * math:sin(R) + V0 * math:cos(R)) * SpeedF, P, C}
     end,

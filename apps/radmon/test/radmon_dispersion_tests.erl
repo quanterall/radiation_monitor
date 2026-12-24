@@ -7,7 +7,7 @@ field() ->
     Lons = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
     T0 = 1_800_000_000 - 1_800_000_000 rem 3600,
     Ts = [T0 + H * 3600 || H <- lists:seq(0, 24)],
-    Row = list_to_tuple([{10.0, 0.0, 0.0, 95.0} || _ <- Lats, _ <- Lons]),
+    Row = list_to_tuple([{10.0, 0.0, 0.0, 95.0, 12.0} || _ <- Lats, _ <- Lons]),
     #{lats => list_to_tuple(Lats), lons => list_to_tuple(Lons), times => list_to_tuple(Ts),
       data => list_to_tuple([Row || _ <- Ts]), fetched_at => T0}.
 
@@ -49,5 +49,5 @@ solar_elevation_test() ->
 wind_sample_is_bilinear_test() ->
     F = field(),
     #{times := Ts} = F,
-    ?assertMatch({U, V, _, _} when abs(U - 10.0) < 1.0e-9 andalso abs(V) < 1.0e-9,
+    ?assertMatch({U, V, _, _, 12.0} when abs(U - 10.0) < 1.0e-9 andalso abs(V) < 1.0e-9,
                  radmon_wind:sample(F, 44.2, 11.7, element(3, Ts) + 1800)).

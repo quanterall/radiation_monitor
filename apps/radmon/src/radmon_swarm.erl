@@ -10,9 +10,13 @@
 
 regions() ->
     [<<"north">>, <<"west">>, <<"central">>, <<"east">>,
-     <<"iberia">>, <<"central-med">>, <<"balkans">>, <<"east-med">>].
+     <<"iberia">>, <<"central-med">>, <<"balkans">>, <<"east-med">>,
+     <<"north-africa">>, <<"middle-east">>, <<"west-asia">>].
 
+region(_, Lng) when Lng >= 45 -> <<"west-asia">>;        %% Caucasus, Iran, Central Asia
 region(Lat, _) when Lat >= 55 -> <<"north">>;
+region(Lat, Lng) when Lat < 30 ->
+    if Lng < 32 -> <<"north-africa">>; true -> <<"middle-east">> end;
 region(Lat, Lng) when Lat >= 44.5 ->
     if Lng < 8 -> <<"west">>; Lng < 20 -> <<"central">>; true -> <<"east">> end;
 region(_, Lng) ->

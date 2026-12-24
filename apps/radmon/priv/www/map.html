@@ -9,9 +9,10 @@
 <style>
 :root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
   --l-none:#86c5ef;--l-low:#e4e2dc;--l-elevated:#f2a65e;--l-high:#d9412b;--l-critical:#7f0f14;
-  --wind:30,40,60}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248}}
-:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248}
+  --wind:30,40,60;
+  --t-20:#5b3fb8;--t-5:#2a7fae;--t10:#1f9a6b;--t20:#8b9e14;--t30:#c48a0c;--t40:#9c5a06}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}}
+:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248;--t-20:#a58cf0;--t-5:#5fb8e0;--t10:#56d39d;--t20:#d4e05a;--t30:#f7c948;--t40:#ffe7a3}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
 #map{position:absolute;inset:0}
 .leaflet-container{background:var(--bg)}
@@ -28,7 +29,11 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
 #legend .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
 #legend .ticks span{position:absolute;transform:translateX(-50%)}
-#wind{position:absolute;inset:0;pointer-events:none}
+#windCtl label{margin-right:8px;font-size:12px;white-space:nowrap}
+#windCtl select{font:inherit;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:1px 4px}
+#windLegend{margin-top:6px}
+#readout{right:10px;bottom:24px;font-size:12px;display:none;pointer-events:none;font-variant-numeric:tabular-nums}
+#detail[style*="block"] ~ #readout{bottom:auto;top:70px}
 .lv{font-weight:600}
 svg text{fill:var(--muted);font-size:10px}
 .basemap{filter:saturate(.35) brightness(1.04)}
@@ -49,9 +54,19 @@ svg text{fill:var(--muted);font-size:10px}
     <label><input type="checkbox" data-layer="wind" checked>wind</label>
     <label><input type="checkbox" data-layer="points" checked>points</label>
   </span>
+  <span id="windCtl">
+    <label>wind speed <select id="windSpeed">
+      <option value="slow">slow</option><option value="normal">normal</option><option value="fast">fast</option>
+    </select></label>
+    <label>wind colour <select id="windColor">
+      <option value="speed">by speed</option><option value="temp">by temperature</option>
+    </select></label>
+  </span>
   <span id="status" class="meta"></span>
 </div>
-<div id="legend" class="panel">Dose rate, µSv/h<div class="bar" id="legendBar"></div><div class="ticks" id="legendTicks"></div></div>
+<div id="legend" class="panel">Dose rate, µSv/h<div class="bar" id="legendBar"></div><div class="ticks" id="legendTicks"></div>
+  <div id="windLegend"></div></div>
+<div id="readout" class="panel" aria-live="polite"></div>
 <div id="detail" class="panel"><button class="close" aria-label="Close">×</button><div id="detailBody"></div></div>
 <script>
 (function(){
@@ -94,7 +109,7 @@ const dark = () => document.documentElement.dataset.theme === 'dark' ||
   (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
 
 const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
-  .setView([+qs.get('lat') || 45, +qs.get('lng') || 15], +qs.get('zoom') || 4);
+  .setView([+qs.get('lat') || 42, +qs.get('lng') || 20], +qs.get('zoom') || 4);
 // Basemap: OpenStreetMap's standard tiles (no key; their policy allows light use like a preview).
 // Production should pass its own tile server: ?tiles=https://tiles.example/{z}/{x}/{y}.png
 L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -143,7 +158,7 @@ function windAt(lat, lng) {
   const at = (ii, jj) => f.uv[ii * f.cols + jj];
   const p00 = at(i, j), p01 = at(i, j + 1), p10 = at(i + 1, j), p11 = at(i + 1, j + 1);
   const mix = k => (p00[k] * (1 - b) + p01[k] * b) * (1 - a) + (p10[k] * (1 - b) + p11[k] * b) * a;
-  return [mix(0), mix(1)];
+  return [mix(0), mix(1), mix(2)];
 }
 
 async function loadWind() {
@@ -153,8 +168,41 @@ async function loadWind() {
   const lats = [...new Set(w.points.map(p => p.lat))].sort((x, y) => x - y);
   const lngs = [...new Set(w.points.map(p => p.lng))].sort((x, y) => x - y);
   field = {lat0: lats[0], lng0: lngs[0], dlat: lats[1] - lats[0], dlng: lngs[1] - lngs[0],
-           rows: lats.length, cols: lngs.length, uv: w.points.map(p => [p.u, p.v])};
+           rows: lats.length, cols: lngs.length, uv: w.points.map(p => [p.u, p.v, p.temp ?? 0])};
   if (reducedMotion) drawArrows(w.points);
+}
+
+// Wind settings: speed of the animation and what colours the particles. From the URL
+// (?windspeed=slow|normal|fast&windcolor=speed|temp), else remembered in this browser.
+const WIND_SPEEDS = {slow: 0.025, normal: 0.05, fast: 0.11};    // px per frame per m/s
+const store = {get: k => { try { return localStorage.getItem('radmon.' + k); } catch (e) { return null; } },
+               set: (k, v) => { try { localStorage.setItem('radmon.' + k, v); } catch (e) {} }};
+const windCfg = {speed: qs.get('windspeed') || store.get('windspeed') || 'normal',
+                 color: qs.get('windcolor') || store.get('windcolor') || 'speed'};
+if (!WIND_SPEEDS[windCfg.speed]) windCfg.speed = 'normal';
+if (!['speed', 'temp'].includes(windCfg.color)) windCfg.color = 'speed';
+
+// Temperature colours (°C): violet → teal → green → yellow, kept apart from the dose
+// scale's blue → red so cold wind never reads as "safe" nor warm wind as "danger".
+const T_STOPS = [-20, -5, 10, 20, 30, 40];
+function tempColor(t) {
+  const st = T_STOPS.map(v => [v, hex(css('--t' + v))]);
+  if (t <= st[0][0]) return st[0][1];
+  for (let i = 1; i < st.length; i++) if (t <= st[i][0]) {
+    const f = (t - st[i - 1][0]) / (st[i][0] - st[i - 1][0]);
+    return st[i - 1][1].map((c, k) => Math.round(c + f * (st[i][1][k] - c)));
+  }
+  return st[st.length - 1][1];
+}
+function drawWindLegend() {
+  const el = document.getElementById('windLegend');
+  if (windCfg.color === 'temp') {
+    const g = Array.from({length: 13}, (_, i) => { const t = -20 + i * 5; return `rgb(${tempColor(t)}) ${(i / 12 * 100).toFixed(1)}%`; });
+    el.innerHTML = `Wind by air temperature, °C<div class="bar" style="background:linear-gradient(90deg,${g.join(',')})"></div>` +
+      `<div class="ticks">${[-20, 0, 20, 40].map(v => `<span style="left:${((v + 20) / 60 * 220).toFixed(0)}px">${v}</span>`).join('')}</div>`;
+  } else {
+    el.innerHTML = `Wind by speed: faint calm → solid storm`;
+  }
 }
 
 // Static arrows: for people who asked for reduced motion.
@@ -182,7 +230,7 @@ const particles = (() => {
   pane.style.zIndex = 350; pane.style.pointerEvents = 'none';
   const canvas = L.DomUtil.create('canvas', '', pane);
   const ctx = canvas.getContext('2d');
-  const SPEED = 0.12, MAX_AGE = 90, FADE = 0.93;
+  const MAX_AGE = 110, FADE = 0.94;
   let ps = [], on = !reducedMotion && want.includes('wind'), raf = 0, moving = false, w = 0, h = 0;
   const seed = () => ({x: Math.random() * w, y: Math.random() * h, age: Math.random() * MAX_AGE | 0});
   function reset() {
@@ -195,26 +243,31 @@ const particles = (() => {
     ps = Array.from({length: Math.min(5000, Math.round(w * h / 260))}, seed);
   }
   const buckets = [[0, .30], [5, .55], [10, .8], [17, 1]];       // m/s → trail opacity
+  const T_BINS = Array.from({length: 27}, (_, i) => -25 + i * 2.5); // °C bins for temperature colour
   function frame() {
     raf = requestAnimationFrame(frame);
     if (moving || !field) return;
     ctx.globalCompositeOperation = 'destination-in';
     ctx.fillStyle = `rgba(0,0,0,${FADE})`; ctx.fillRect(0, 0, w, h);
     ctx.globalCompositeOperation = 'source-over';
-    const paths = buckets.map(() => new Path2D());
+    const byTemp = windCfg.color === 'temp', k = WIND_SPEEDS[windCfg.speed];
+    const paths = (byTemp ? T_BINS : buckets).map(() => new Path2D());
     for (const p of ps) {
       const ll = map.containerPointToLatLng([p.x, p.y]);
       const uv = ++p.age < MAX_AGE ? windAt(ll.lat, ll.lng) : null;
       if (!uv) { Object.assign(p, seed(), {age: 0}); continue; }
       const sp = Math.hypot(uv[0], uv[1]);
-      const nx = p.x + uv[0] * SPEED * (1 + sp / 25), ny = p.y - uv[1] * SPEED * (1 + sp / 25);
-      let bi = 0; while (bi < buckets.length - 1 && sp >= buckets[bi + 1][0]) bi++;
+      const nx = p.x + uv[0] * k, ny = p.y - uv[1] * k;      // proportional to the real speed
+      let bi = 0;
+      if (byTemp) bi = Math.max(0, Math.min(T_BINS.length - 1, Math.round((uv[2] + 25) / 2.5)));
+      else while (bi < buckets.length - 1 && sp >= buckets[bi + 1][0]) bi++;
       paths[bi].moveTo(p.x, p.y); paths[bi].lineTo(nx, ny);
       p.x = nx; p.y = ny;
       if (nx < 0 || ny < 0 || nx > w || ny > h) Object.assign(p, seed(), {age: 0});
     }
-    ctx.lineWidth = 1.2; ctx.lineCap = 'round';
-    paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${css('--wind')},${buckets[i][1]})`; ctx.stroke(path); });
+    ctx.lineWidth = byTemp ? 1.5 : 1.2; ctx.lineCap = 'round';
+    if (byTemp) paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${tempColor(T_BINS[i])},.9)`; ctx.stroke(path); });
+    else paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${css('--wind')},${buckets[i][1]})`; ctx.stroke(path); });
   }
   function start() { if (on && !raf) { reset(); raf = requestAnimationFrame(frame); } }
   function stop() { cancelAnimationFrame(raf); raf = 0; ctx.clearRect(0, 0, canvas.width, canvas.height); }
@@ -222,6 +275,7 @@ const particles = (() => {
   map.on('moveend zoomend resize', () => { moving = false; if (on) { stop(); start(); } });
   return {
     start,
+    restyle() { ctx.clearRect(0, 0, canvas.width, canvas.height); },
     enable(v) {
       if (reducedMotion) { v ? layers.wind.addTo(map) : map.removeLayer(layers.wind); return; }
       on = v; v ? start() : stop();
@@ -229,6 +283,28 @@ const particles = (() => {
   };
 })();
 if (reducedMotion && want.includes('wind')) layers.wind.addTo(map);
+
+const speedSel = document.getElementById('windSpeed'), colorSel = document.getElementById('windColor');
+speedSel.value = windCfg.speed; colorSel.value = windCfg.color;
+if (reducedMotion) speedSel.disabled = true;
+speedSel.onchange = () => { windCfg.speed = speedSel.value; store.set('windspeed', windCfg.speed); particles.restyle(); };
+colorSel.onchange = () => { windCfg.color = colorSel.value; store.set('windcolor', windCfg.color);
+                            particles.restyle(); drawWindLegend(); };
+
+// What the forecast says at the cursor (or a tapped point): temperature and wind.
+const readout = document.getElementById('readout');
+const compass = d => ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((d % 360) + 360) % 360 / 45) % 8];
+function showReadout(e) {
+  const uv = windAt(e.latlng.lat, e.latlng.lng);
+  if (!uv) { readout.style.display = 'none'; return; }
+  const sp = Math.hypot(uv[0], uv[1]);
+  const from = Math.atan2(-uv[0], -uv[1]) * 180 / Math.PI;      // where the wind comes from
+  readout.innerHTML = `${e.latlng.lat.toFixed(2)}°, ${e.latlng.lng.toFixed(2)}° · <b>${uv[2].toFixed(1)} °C</b> · ` +
+    `wind ${sp.toFixed(1)} m/s from ${compass(from)}` + (times[hourIdx] ? ` · ${fmt(times[hourIdx])}` : '');
+  readout.style.display = 'block';
+}
+map.on('mousemove click', showReadout);
+map.on('mouseout', () => { readout.style.display = 'none'; });
 
 async function loadPlume() {
   const m = await get('/plume');
@@ -306,7 +382,7 @@ async function refresh() {
     const focus = qs.get('point'); if (focus) { const f = forecasts.find(x => x.id === focus); if (f) showDetail(f); }
   } catch (e) { st.textContent = 'data unavailable'; }
 }
-drawLegend(); refresh().then(() => particles.start()); setInterval(refresh, 5 * 60 * 1000);
+drawLegend(); drawWindLegend(); refresh().then(() => particles.start()); setInterval(refresh, 5 * 60 * 1000);
 })();
 </script>
 </body>

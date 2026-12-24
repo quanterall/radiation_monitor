@@ -51,7 +51,7 @@ hours(V, T0, H, NM, Lat, Lng, Base, Field) ->
         end, Contrib, lists:seq(1, NM)),
         Rain = case Field of
                    undefined -> 0.0;
-                   _ -> {_, _, P, _} = radmon_wind:sample(Field, Lat, Lng, T),
+                   _ -> {_, _, P, _, _} = radmon_wind:sample(Field, Lat, Lng, T),
                         radmon_dispersion:rain_bump(P)
                end,
         {hour(T, Base, Rain, Plumes), Contrib2}
