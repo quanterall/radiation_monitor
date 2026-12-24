@@ -8,11 +8,13 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <style>
 :root{--bg:#f7f7f5;--panel:#ffffffee;--fg:#1d1d1b;--muted:#6b6b66;--line:#d9d9d4;--accent:#2563eb;
-  --l-none:#16a34a;--l-low:#ca8a04;--l-elevated:#ea580c;--l-high:#dc2626;--l-critical:#7e22ce}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa}}
-:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa}
+  --l-none:#86c5ef;--l-low:#e4e2dc;--l-elevated:#f2a65e;--l-high:#d9412b;--l-critical:#7f0f14;
+  --wind:30,40,60}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248}}
+:root[data-theme="dark"]{--bg:#121212;--panel:#1c1c1ccc;--fg:#ececea;--muted:#9a9a94;--line:#333;--accent:#60a5fa;--wind:235,240,248}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.4 system-ui,sans-serif}
 #map{position:absolute;inset:0}
+.leaflet-container{background:var(--bg)}
 .panel{position:absolute;z-index:1000;background:var(--panel);backdrop-filter:blur(6px);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
 #top{top:10px;left:50px;right:10px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}
 #top h1{font-size:15px;margin:0;font-weight:600}
@@ -23,7 +25,10 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #detail h2{font-size:15px;margin:0 0 4px}
 #detail .close{float:right;cursor:pointer;border:0;background:none;color:var(--muted);font-size:18px}
 #legend{left:10px;bottom:24px;font-size:12px}
-#legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin:0 4px 0 8px;vertical-align:-1px}
+#legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
+#legend .ticks{position:relative;height:14px;width:220px;color:var(--muted);font-size:11px}
+#legend .ticks span{position:absolute;transform:translateX(-50%)}
+#wind{position:absolute;inset:0;pointer-events:none}
 .lv{font-weight:600}
 svg text{fill:var(--muted);font-size:10px}
 .basemap{filter:saturate(.35) brightness(1.04)}
@@ -46,10 +51,7 @@ svg text{fill:var(--muted);font-size:10px}
   </span>
   <span id="status" class="meta"></span>
 </div>
-<div id="legend" class="panel">µSv/h
-  <i style="background:var(--l-none)"></i>≤0.3<i style="background:var(--l-low)"></i>≤0.5
-  <i style="background:var(--l-elevated)"></i>≤1<i style="background:var(--l-high)"></i>≤10
-  <i style="background:var(--l-critical)"></i>&gt;10</div>
+<div id="legend" class="panel">Dose rate, µSv/h<div class="bar" id="legendBar"></div><div class="ticks" id="legendTicks"></div></div>
 <div id="detail" class="panel"><button class="close" aria-label="Close">×</button><div id="detailBody"></div></div>
 <script>
 (function(){
@@ -60,6 +62,33 @@ if (embed) document.body.classList.add('embed');
 if (qs.get('theme')) document.documentElement.dataset.theme = qs.get('theme');
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const lvColor = l => css('--l-' + (l || 'none'));
+// Dose-rate colour: light blue (background) → pale neutral at the 0.3 µSv/h threshold → red,
+// interpolated on log10(µSv/h). Stops are the level tokens.
+const STOPS = [[0.05, '--l-none'], [0.3, '--l-low'], [0.7, '--l-elevated'], [5, '--l-high'], [50, '--l-critical']];
+const hex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function doseColor(u) {
+  const x = Math.log10(Math.max(1e-3, u));
+  const st = STOPS.map(([v, n]) => [Math.log10(v), hex(css(n))]);
+  if (x <= st[0][0]) return `rgb(${st[0][1]})`;
+  for (let i = 1; i < st.length; i++) if (x <= st[i][0]) {
+    const f = (x - st[i - 1][0]) / (st[i][0] - st[i - 1][0]);
+    return `rgb(${st[i - 1][1].map((c, k) => Math.round(c + f * (st[i][1][k] - c))).join(',')})`;
+  }
+  return `rgb(${st[st.length - 1][1]})`;
+}
+// Text on a dose-coloured fill: dark or white by relative luminance.
+function inkOn(rgb) {
+  const [r, g, b] = rgb.match(/\d+/g).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+  return .2126 * r + .7152 * g + .0722 * b > .35 ? '#1d1d1b' : '#ffffff';
+}
+function drawLegend() {
+  const lo = Math.log10(0.05), hi = Math.log10(50), W = 220;
+  const pos = v => (Math.log10(v) - lo) / (hi - lo);
+  document.getElementById('legendBar').style.background = 'linear-gradient(90deg,' +
+    Array.from({length: 13}, (_, i) => doseColor(10 ** (lo + i / 12 * (hi - lo))) + ` ${(i / 12 * 100).toFixed(1)}%`).join(',') + ')';
+  document.getElementById('legendTicks').innerHTML = [0.05, 0.3, 1, 10, 50]
+    .map(v => `<span style="left:${(pos(v) * W).toFixed(0)}px">${v}</span>`).join('');
+}
 const level = u => u > 10 ? 'critical' : u > 1 ? 'high' : u > 0.5 ? 'elevated' : u > 0.3 ? 'low' : 'none';
 const dark = () => document.documentElement.dataset.theme === 'dark' ||
   (!document.documentElement.dataset.theme && matchMedia('(prefers-color-scheme: dark)').matches);
@@ -76,8 +105,11 @@ const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerG
 const want = (qs.get('layers') || 'stations,wind,points').split(',');
 document.querySelectorAll('[data-layer]').forEach(cb => {
   const k = cb.dataset.layer; cb.checked = want.includes(k);
-  if (cb.checked) layers[k].addTo(map);
-  cb.onchange = () => cb.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+  if (cb.checked && k !== 'wind') layers[k].addTo(map);
+  cb.onchange = () => {
+    if (k === 'wind') return particles.enable(cb.checked);
+    cb.checked ? layers[k].addTo(map) : map.removeLayer(layers[k]);
+  };
 });
 layers.plume.addTo(map);
 
@@ -90,8 +122,8 @@ async function loadStations() {
   const st = await get('/stations');
   layers.stations.clearLayers();
   st.forEach(s => {
-    const c = L.circleMarker([s.lat, s.lng], {radius: s.excess > 0 ? 6 : 3.5, weight: s.excess > 0 ? 2 : 0,
-      color: css('--fg'), fillColor: lvColor(s.level), fillOpacity: .85});
+    const c = L.circleMarker([s.lat, s.lng], {radius: s.excess > 0 ? 6 : 4, weight: s.excess > 0 ? 2 : .75,
+      color: s.excess > 0 ? css('--fg') : 'rgba(40,40,40,.45)', fillColor: doseColor(s.usv_h), fillOpacity: .9});
     c.bindTooltip(`<b>${s.name}</b> (${s.source})<br>${s.usv_h.toFixed(3)} µSv/h` +
       (s.baseline != null ? `<br>baseline ${s.baseline.toFixed(3)}` : '') +
       (s.excess > 0 ? `<br><b>excess +${s.excess.toFixed(3)}</b>` : ''));
@@ -100,22 +132,103 @@ async function loadStations() {
   return st.length;
 }
 
+// ── Wind ──────────────────────────────────────────────────────────────────
+// The forecast grid at the selected hour, bilinear in lat/lng.
+let field = null;
+function windAt(lat, lng) {
+  const f = field; if (!f) return null;
+  const fi = (lat - f.lat0) / f.dlat, fj = (lng - f.lng0) / f.dlng;
+  if (fi < 0 || fj < 0 || fi > f.rows - 1 || fj > f.cols - 1) return null;
+  const i = Math.min(f.rows - 2, fi | 0), j = Math.min(f.cols - 2, fj | 0), a = fi - i, b = fj - j;
+  const at = (ii, jj) => f.uv[ii * f.cols + jj];
+  const p00 = at(i, j), p01 = at(i, j + 1), p10 = at(i + 1, j), p11 = at(i + 1, j + 1);
+  const mix = k => (p00[k] * (1 - b) + p01[k] * b) * (1 - a) + (p10[k] * (1 - b) + p11[k] * b) * a;
+  return [mix(0), mix(1)];
+}
+
 async function loadWind() {
   const t = times[hourIdx];
   const w = await get('/wind' + (t ? '?t=' + t : ''));
   if (!times.length) times = w.times;
+  const lats = [...new Set(w.points.map(p => p.lat))].sort((x, y) => x - y);
+  const lngs = [...new Set(w.points.map(p => p.lng))].sort((x, y) => x - y);
+  field = {lat0: lats[0], lng0: lngs[0], dlat: lats[1] - lats[0], dlng: lngs[1] - lngs[0],
+           rows: lats.length, cols: lngs.length, uv: w.points.map(p => [p.u, p.v])};
+  if (reducedMotion) drawArrows(w.points);
+}
+
+// Static arrows: for people who asked for reduced motion.
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+function drawArrows(points) {
   layers.wind.clearLayers();
-  w.points.forEach(p => {
+  const col = `rgb(${css('--wind')})`;
+  points.forEach(p => {
     const sp = Math.hypot(p.u, p.v); if (sp < .3) return;
-    const k = .12 * Math.min(1.5, .4 + sp / 10);            // degrees per arrow, grows with speed
+    const k = .12 * Math.min(1.5, .4 + sp / 10);
     const ex = p.lat + p.v / sp * k * 3, ey = p.lng + p.u / sp * k * 3 / Math.cos(p.lat * Math.PI / 180);
-    const a = Math.atan2(ex - p.lat, ey - p.lng);
-    const h = k * 1.2, col = sp > 17 ? css('--l-high') : sp > 10 ? css('--l-low') : css('--accent');
+    const a = Math.atan2(ex - p.lat, ey - p.lng), h = k * 1.2;
     const head = [[ex - h * Math.sin(a + .5), ey - h * Math.cos(a + .5)], [ex, ey], [ex - h * Math.sin(a - .5), ey - h * Math.cos(a - .5)]];
-    layers.wind.addLayer(L.polyline([[p.lat, p.lng], [ex, ey]], {color: col, weight: 1.5, opacity: .7, interactive: false}));
-    layers.wind.addLayer(L.polyline(head, {color: col, weight: 1.5, opacity: .7, interactive: false}));
+    layers.wind.addLayer(L.polyline([[p.lat, p.lng], [ex, ey]], {color: col, weight: 1.5, opacity: .6, interactive: false}));
+    layers.wind.addLayer(L.polyline(head, {color: col, weight: 1.5, opacity: .6, interactive: false}));
   });
 }
+
+// Animated particles (earth.nullschool / Windy style): each particle moves with the local
+// wind and leaves a fading trail. Movement is in screen pixels per frame proportional to
+// m/s (Mercator is conformal, so the direction is right at every zoom). The canvas sits in
+// its own pane under the stations; it is cleared and reseeded after every pan or zoom.
+const particles = (() => {
+  const pane = map.createPane('windPane');
+  pane.style.zIndex = 350; pane.style.pointerEvents = 'none';
+  const canvas = L.DomUtil.create('canvas', '', pane);
+  const ctx = canvas.getContext('2d');
+  const SPEED = 0.12, MAX_AGE = 90, FADE = 0.93;
+  let ps = [], on = !reducedMotion && want.includes('wind'), raf = 0, moving = false, w = 0, h = 0;
+  const seed = () => ({x: Math.random() * w, y: Math.random() * h, age: Math.random() * MAX_AGE | 0});
+  function reset() {
+    const size = map.getSize(), dpr = window.devicePixelRatio || 1;
+    w = size.x; h = size.y;
+    canvas.width = w * dpr; canvas.height = h * dpr;
+    canvas.style.width = w + 'px'; canvas.style.height = h + 'px';
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    L.DomUtil.setPosition(canvas, map.containerPointToLayerPoint([0, 0]));
+    ps = Array.from({length: Math.min(5000, Math.round(w * h / 260))}, seed);
+  }
+  const buckets = [[0, .30], [5, .55], [10, .8], [17, 1]];       // m/s → trail opacity
+  function frame() {
+    raf = requestAnimationFrame(frame);
+    if (moving || !field) return;
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.fillStyle = `rgba(0,0,0,${FADE})`; ctx.fillRect(0, 0, w, h);
+    ctx.globalCompositeOperation = 'source-over';
+    const paths = buckets.map(() => new Path2D());
+    for (const p of ps) {
+      const ll = map.containerPointToLatLng([p.x, p.y]);
+      const uv = ++p.age < MAX_AGE ? windAt(ll.lat, ll.lng) : null;
+      if (!uv) { Object.assign(p, seed(), {age: 0}); continue; }
+      const sp = Math.hypot(uv[0], uv[1]);
+      const nx = p.x + uv[0] * SPEED * (1 + sp / 25), ny = p.y - uv[1] * SPEED * (1 + sp / 25);
+      let bi = 0; while (bi < buckets.length - 1 && sp >= buckets[bi + 1][0]) bi++;
+      paths[bi].moveTo(p.x, p.y); paths[bi].lineTo(nx, ny);
+      p.x = nx; p.y = ny;
+      if (nx < 0 || ny < 0 || nx > w || ny > h) Object.assign(p, seed(), {age: 0});
+    }
+    ctx.lineWidth = 1.2; ctx.lineCap = 'round';
+    paths.forEach((path, i) => { ctx.strokeStyle = `rgba(${css('--wind')},${buckets[i][1]})`; ctx.stroke(path); });
+  }
+  function start() { if (on && !raf) { reset(); raf = requestAnimationFrame(frame); } }
+  function stop() { cancelAnimationFrame(raf); raf = 0; ctx.clearRect(0, 0, canvas.width, canvas.height); }
+  map.on('movestart zoomstart', () => { moving = true; ctx.clearRect(0, 0, canvas.width, canvas.height); });
+  map.on('moveend zoomend resize', () => { moving = false; if (on) { stop(); start(); } });
+  return {
+    start,
+    enable(v) {
+      if (reducedMotion) { v ? layers.wind.addTo(map) : map.removeLayer(layers.wind); return; }
+      on = v; v ? start() : stop();
+    }
+  };
+})();
+if (reducedMotion && want.includes('wind')) layers.wind.addTo(map);
 
 async function loadPlume() {
   const m = await get('/plume');
@@ -134,9 +247,9 @@ function drawPoints() {
   const t = times[hourIdx];
   forecasts.forEach(f => {
     const h = f.hours.find(x => x.t >= (t || 0)) || f.hours[0];
-    const lv = level(h.max);
+    const bg = doseColor(h.max);
     const m = L.marker([f.lat, f.lng], {icon: L.divIcon({className: '', iconSize: null,
-      html: `<div style="transform:translate(-50%,-50%);background:${lvColor(lv)};color:#fff;border-radius:12px;padding:2px 7px;font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005">${f.name} ${h.mean.toFixed(2)}</div>`})});
+      html: `<div style="transform:translate(-50%,-50%);background:${bg};color:${inkOn(bg)};border-radius:12px;padding:2px 7px;font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005">${f.name} ${h.mean.toFixed(2)}</div>`})});
     m.on('click', () => showDetail(f));
     layers.points.addLayer(m);
   });
@@ -165,7 +278,7 @@ function showDetail(f) {
   document.getElementById('detailBody').innerHTML = `<h2>${f.name}</h2>
     <div class="meta">${f.lat.toFixed(3)}, ${f.lng.toFixed(3)} · baseline ${f.baseline.toFixed(3)} µSv/h (${f.baseline_from})</div>
     ${chart(f)}
-    <div>Peak <span class="lv" style="color:${lvColor(p.level)}">${p.max.toFixed(3)} µSv/h</span> at ${fmt(p.t)} (${p.level})</div>
+    <div>Peak <span class="lv">${p.max.toFixed(3)} µSv/h</span> at ${fmt(p.t)} (${p.level})</div>
     <div class="meta">${f.affected_by.length ? 'Reached by plume from ' + f.affected_by.join(', ') : 'No plume source reaches this point.'}
     Band: ensemble min–max. Dashed: baseline.</div>`;
   const d = document.getElementById('detail'); d.style.display = 'block'; d._f = f.id;
@@ -193,7 +306,7 @@ async function refresh() {
     const focus = qs.get('point'); if (focus) { const f = forecasts.find(x => x.id === focus); if (f) showDetail(f); }
   } catch (e) { st.textContent = 'data unavailable'; }
 }
-refresh(); setInterval(refresh, 5 * 60 * 1000);
+drawLegend(); refresh().then(() => particles.start()); setInterval(refresh, 5 * 60 * 1000);
 })();
 </script>
 </body>
