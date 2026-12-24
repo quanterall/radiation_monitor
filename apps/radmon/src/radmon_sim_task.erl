@@ -2,9 +2,10 @@
 %%% task (pq_task): plain data in, its frames out, the same on any node.
 %%%
 %%% Lagrangian particles, 30-minute steps:
-%%%   transport   pq_integrators:rk4 of d(lat, lng)/dt = (V, U / cos lat) / 111 195 m on the
-%%%               member's forecast wind (speed scaled, direction turned)
-%%%   turbulence  a horizontal random walk, K_h = 10^4 m^2/s (σ = sqrt(2 K_h dt) per step)
+%%%   transport   one PQCF stochastic step (pq_sde:split_step): the drift d(lat, lng)/dt =
+%%%   + turbulence (V, U / cos lat) / 111 195 m on the member's forecast wind (speed scaled,
+%%%               direction turned) by RK4, then the noise of a horizontal random walk with
+%%%               K_h = 10^4 m^2/s: b = sqrt(2 K_h) / 111 195 m per sqrt(s), lng over cos lat
 %%%   vertical    a particle inside the mixing layer is well mixed in it (a new height each
 %%%               step); one above it stays aloft, out of reach of the ground, until the
 %%%               layer grows to it. Layer depth from the stability class (radmon_dispersion)
@@ -16,7 +17,9 @@
 %%%
 %%% Frames every 3 h on a 0.5° grid: ground-level air concentration (Bq/m^3, the activity of
 %%% the particles in the layer over the cell's area × layer depth) and ground deposition
-%%% (Bq/m^2). The random walk is seeded from the task, so a task always gives the same result.
+%%% (Bq/m^2). Every random number comes from the task's seeded pq_sde stream (three normals a
+%%% particle a step: two for the walk, one made uniform through its CDF for the height in the
+%%% layer), so a task always gives the same result.
 -module(radmon_sim_task).
 -behaviour(pq_task).
 
@@ -46,7 +49,7 @@ run({Field, Spec, {SpeedF, DirOff}, Seed, N, PerMember}, _Ctx) ->
         {U, V, _, _} = Wind(La, Lo, T),
         [V / ?M_PER_DEG, U / (?M_PER_DEG * max(0.01, math:cos(La * ?DEG)))]
     end,
-    Rand0 = rand:seed_s(exsss, Seed),
+    Rand0 = pq_sde:stream(Seed),
     Mass = Q / PerMember,
     %% particle: {ReleaseT, Lat, Lng, Z, Activity (Bq), Released}
     Ps = [{T0 + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
@@ -69,24 +72,23 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd} = St, F, Wind, {Lambda, Vd, Wa
     T1 = T + ?DT,
     Sun = radmon_dispersion:sun(T),
     Decay = math:exp(-Lambda * ?DT),
-    Sigma = math:sqrt(2 * ?KH * ?DT),
+    Sq = math:sqrt(2 * ?KH) / ?M_PER_DEG,                       %% degrees per sqrt(s)
+    B = fun(_, [La0, _]) -> [Sq, Sq / max(0.01, math:cos(La0 * ?DEG))] end,
     {Ps1, G1, Rd1} = lists:foldl(fun
         ({Tr, _, _, _, _, _} = P, {Acc, Ga, Ra}) when Tr > T1 -> {[P | Acc], Ga, Ra};
         ({_, _, _, _, M, _}, {Acc, Ga, Ra}) when M =< 0.0 -> {Acc, Ga, Ra};
         ({Tr, La, Lo, Z, M, _}, {Acc, Ga, Ra}) ->
             Dt = min(?DT, T1 - max(T, Tr)),
-            [La1, Lo1] = pq_integrators:rk4(F, float(max(T, Tr)), [La, Lo], float(Dt)),
-            {Nx, Ra1} = rand:normal_s(Ra),
-            {Ny, Ra2} = rand:normal_s(Ra1),
-            La2 = max(-89.0, min(89.0, La1 + Ny * Sigma / ?M_PER_DEG)),
-            Lo2 = Lo1 + Nx * Sigma / (?M_PER_DEG * max(0.01, math:cos(La2 * ?DEG))),
+            {[Ny, Nx, Nz], Ra1} = pq_sde:normals(3, Ra),
+            [La1, Lo2] = pq_sde:split_step(F, B, float(max(T, Tr)), [La, Lo], float(Dt), [Ny, Nx]),
+            La2 = max(-89.0, min(89.0, La1)),
             {U, V, P, C} = Wind(La2, Lo2, T1),
             H = radmon_dispersion:mixing_height(radmon_dispersion:stability(
                     math:sqrt(U * U + V * V), C, radmon_dispersion:elevation(La2, Lo2, Sun))),
-            {Z1, Ra3} = case Z =< H of
-                            true  -> {Uz, R3} = rand:uniform_s(Ra2), {Uz * H, R3};
-                            false -> {Z, Ra2}
-                        end,
+            Z1 = case Z =< H of
+                     true  -> H * 0.5 * (1 + math:erf(Nz / math:sqrt(2)));  %% uniform in the layer
+                     false -> Z
+                 end,
             InLayer = Z1 =< H,
             Keep = (case InLayer of true -> math:exp(-Vd * Dt / H); false -> 1.0 end)
                  * (case Wash of true -> math:exp(-radmon_dispersion:wet_lambda(P) * Dt); false -> 1.0 end),
@@ -96,7 +98,7 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd} = St, F, Wind, {Lambda, Vd, Wa
                       true -> maps:update_with(cell(La2, Lo2), fun(X) -> X + Dep end, Dep, Ga);
                       false -> Ga
                   end,
-            {[{Tr, La2, Lo2, Z1, M1 * Keep, InLayer} | Acc], Ga1, Ra3}
+            {[{Tr, La2, Lo2, Z1, M1 * Keep, InLayer} | Acc], Ga1, Ra1}
     end, {[], G, Rd}, Ps),
     G2 = maps:map(fun(_, X) -> X * Decay end, G1),
     St#{t := T1, ps := lists:reverse(Ps1), ground := G2, rand := Rd1}.

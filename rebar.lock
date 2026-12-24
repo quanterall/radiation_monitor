@@ -6,8 +6,8 @@
        {ref,"a844ade6c468e180f667fa679279f772e382857e"}},
   0},
  {<<"pq">>,
-  {git,"https://github.com/quanterall/pqcf.git",
-       {ref,"a41d9c2fa3711eee9648b88e6e36c9511ce50025"}},
+  {git,"https://git.example/team/pqcf.git",
+       {ref,"fd6104388557958d3ba2ea6718c9d89829a0eccf"}},
   0},
  {<<"ranch">>,{pkg,<<"ranch">>,<<"2.2.0">>},1}]}.
 [

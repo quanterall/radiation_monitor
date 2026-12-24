@@ -3,7 +3,7 @@
     {vsn, "0.1.0"},
     {registered, [radmon_sup, radmon_stations, radmon_wind, radmon_plume, radmon_sims, radmon_swarm, radmon_points]},
     {mod, {radmon_app, []}},
-    {applications, [kernel, stdlib, crypto, inets, ssl, public_key, cowboy, ese]},
+    {applications, [kernel, stdlib, crypto, inets, ssl, public_key, cowboy, pq, ese]},
     {env, []},
     {licenses, ["Proprietary"]}
 ]}.

@@ -9,6 +9,7 @@ services:
     build:
       context: .
       dockerfile: docker/backend.Dockerfile
+      secrets: [gitea_token]
     environment:
       RADMON_ADMIN_TOKEN: ${RADMON_ADMIN_TOKEN:-}
     volumes:
@@ -28,6 +29,11 @@ services:
 
 volumes:
   radmon-data:
+
+# Read access to the private Gitea repositories (PQCF), for the build only.
+secrets:
+  gitea_token:
+    file: ${GITEA_TOKEN_FILE:?set GITEA_TOKEN_FILE in .env to the Gitea token file}
 
 # An explicit subnet: this host's default Docker address pools are exhausted.
 networks:

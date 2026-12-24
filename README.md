@@ -2,7 +2,7 @@
 
 Radiation monitoring and 48-hour dose-rate prediction for selected points across Europe, the Mediterranean and the nearest parts of Africa and Asia (12–75°N, 30°W–70°E).
 Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
-- **PQCF** (`pq`, pinned commit): the puff trajectories are integrated with `pq_integrators:dopri5`, and the plume work runs as `pq_task`s through `pq_rexec`, on this node or spread over others (`plume_exec`). PQCF is loaded as a library, not started: its application requires the Rust NIF, which these modules don't use.
+- **PQCF** (`pq`, from the team's Gitea `team/pqcf`, pinned): trajectories by `pq_integrators:dopri5`, particle transport and turbulence by `pq_sde:split_step` with its seeded normal stream, and the plume and simulation work as `pq_task`s through `pq_rexec`, on this node or spread over others (`plume_exec`). It runs without the Rust NIF, which these modules don't use.
 - **eagent-swarm-engine** (`ese` v0.7.0): one light owner per prediction point, stepped by eSE's realtime clock (one step a minute). Points are grouped under regional cluster managers. Alerts are actuations decided by eSE's Safety Validator.
 - **cowboy** for HTTP.
 
@@ -24,9 +24,12 @@ The model is screening-level and documented in `radmon_dispersion.erl`. It is no
 
 ## Run
 
+PQCF comes from the team's private Gitea. `scripts/gitea-auth.sh` gives git the token from
+`~/.git_mirror_token` (or `GITEA_TOKEN_FILE`) through the environment only:
+
 ```sh
-rebar3 compile
-RADMON_ADMIN_TOKEN=secret rebar3 shell          # or: rebar3 release
+scripts/gitea-auth.sh rebar3 compile
+RADMON_ADMIN_TOKEN=secret scripts/gitea-auth.sh rebar3 shell          # or: rebar3 release
 open http://localhost:8090/
 rebar3 eunit
 ```
@@ -34,12 +37,13 @@ rebar3 eunit
 ## Docker (nginx + backend)
 
 ```sh
-cp .env.example .env        # set RADMON_ADMIN_TOKEN
+cp .env.example .env        # set RADMON_ADMIN_TOKEN and GITEA_TOKEN_FILE
 docker compose up -d --build
 open http://<host>:8110/    # the map; /embed.html, /embed.js, /api/... behind the same nginx
 ```
 
 - `web` (nginx) serves the map and the embed loader as static files and proxies `/api/` to `backend`. It is the only published port (`RADMON_HTTP_PORT`, default 8110).
+- The backend build reads the Gitea token as a BuildKit secret (`gitea_token`, from `GITEA_TOKEN_FILE`), only for fetching dependencies: it is in no layer of the image.
 - `backend` is the Erlang release. It isn't published, and its data (station history, points) lives in the `radmon-data` volume.
 - The stack uses an explicit subnet (`RADMON_SUBNET`, default 10.231.20.0/24), because this host's default Docker address pools are exhausted.
 - Leaflet 1.9.4 is self-hosted in `priv/www/vendor/leaflet` (verified against the npm registry's SHA-512; see `SOURCE.md`), so the page loads no script from another host. That matters when a site mounts the service on its own origin.
@@ -95,4 +99,3 @@ radmon_web / radmon_h_api / radmon_h_headers   cowboy
 - **More sources:** add other national networks with licences that allow reuse, plus a Safecast real-time endpoint.
 - **Notifications:** push `radmon_alerts:publish/3` to Averato messenger.
 - **Scenarios:** a what-if source injection for demos and exercises.
-- **PQCF:** `pq_app` requires the NIF although `native/build.sh` says the pure-Erlang modules work without it. Worth raising upstream.
