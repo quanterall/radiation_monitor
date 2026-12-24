@@ -99,3 +99,36 @@ particles_are_sampled_test() ->
     [?assert(In =:= 0 orelse In =:= 1) || {_, _, In} <- Pts],
     {_, Lo, _} = hd(Pts),
     ?assert(Lo > 10.0).                                     %% moved east with the wind
+
+%% Terrain: a 2,000 m ridge across 10.3-10.7°E, particles from 10.0°E on a 2.5 m/s westerly.
+%% On a clear winter night (stable, class F: can climb ~125 m) the ridge holds them back; on
+%% flat ground they go ~54 km east in 6 h; in neutral air at 10 m/s they pass over it.
+ridge_blocks_stable_air_test_() ->
+    {setup, fun() -> ok end, fun(_) -> radmon_terrain:put(undefined) end,
+     fun(_) -> [fun ridge_cases/0] end}.
+
+ridge_cases() ->
+    T0 = 1_800_000_000 - 1_800_000_000 rem 86400,               %% 00:00 UTC, 15 January: night
+    Field = fun(U, Cloud) ->
+        Lats = [30.0 + 3.0 * I || I <- lists:seq(0, 14)], Lons = [-24.0 + 3.0 * I || I <- lists:seq(0, 23)],
+        radmon_wind:make(Lats, Lons, [T0 + H * 3600 || H <- lists:seq(0, 12)],
+                         fun(_) -> [{U, 0.0, 0.0, Cloud, 0.0} || _ <- Lats, _ <- Lons] end)
+    end,
+    Ridge = radmon_terrain:make(40.0, 8.0, 0.1, {101, 51},
+                                [case Lo >= 10.3 andalso Lo =< 10.7 of true -> 2000; false -> 0 end
+                                 || I <- lists:seq(0, 100), _ <- [I], J <- lists:seq(0, 50), Lo <- [8.0 + 0.1 * J]]),
+    {ok, N} = radmon_nuclides:get(<<"xe133">>),
+    Spec = #{lat => 45.0, lng => 10.0, t0 => T0, hours => 6, release_s => 600.0, height_m => 10.0,
+             activity_bq => 1.0e15, nuclide => N},
+    MeanLng = fun(F) ->
+        #{pts := Pts} = lists:last(run(F, Spec, {1, 1, 1})),
+        lists:sum([Lo || {_, Lo, _} <- Pts]) / length(Pts)
+    end,
+    radmon_terrain:put(undefined),
+    Flat = MeanLng(Field(2.5, 0.0)),
+    radmon_terrain:put(Ridge),
+    Blocked = MeanLng(Field(2.5, 0.0)),
+    Neutral = MeanLng(Field(10.0, 95.0)),
+    ?assert(Flat > 10.55),                                      %% ~10.69 without terrain
+    ?assert(Blocked < 10.35),                                   %% held west of the ridge
+    ?assert(Neutral > 12.0).                                    %% neutral air goes over

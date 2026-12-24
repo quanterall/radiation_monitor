@@ -74,6 +74,7 @@ validate(#{<<"lat">> := La, <<"lng">> := Lo, <<"nuclide">> := NuId,
             case radmon_nuclides:get(NuId) of
                 {ok, Nu} ->
                     {ok, #{lat => float(La), lng => float(Lo), nuclide => Nu,
+                           terrain => maps:get(<<"terrain">>, P, true) =/= false,
                            activity_bq => float(Q), release_s => max(600.0, RelH * 3600.0),
                            height_m => float(Height), hours => Hours}};
                 E -> E

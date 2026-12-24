@@ -42,6 +42,7 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #sim h2{font-size:15px;margin:0 0 6px}
 #sim label{display:block;font-size:12px;margin:6px 0}
 #sim .row{display:flex;gap:6px;align-items:center}
+#sim input[type=checkbox]{vertical-align:-2px;margin-right:4px}
 #sim input[type=number],#sim select{font:inherit;font-size:13px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:2px 6px;width:7em}
 #sim select#simNuclide,#sim select#simView{width:100%}
 #player{left:50%;transform:translateX(-50%);bottom:24px;width:min(960px,calc(100% - 40px));display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
@@ -114,6 +115,7 @@ svg text{fill:var(--muted);font-size:10px}
       <select id="simUnit"><option value="1e9">GBq</option><option value="1e12" selected>TBq</option><option value="1e15">PBq</option></select></span></label>
     <label>Release over <span class="row"><input id="simRel" type="number" min="0" max="240" value="6"> hours</span></label>
     <label>Release height <span class="row"><input id="simH" type="number" min="0" max="3000" value="50"> m</span></label>
+    <label><input id="simTerrain" type="checkbox" checked> Terrain (ridges block stable air near the ground)</label>
     <label>Follow for <span class="row"><input id="simDays" type="number" min="1" max="30" value="10"> days (up to 30)</span></label>
     <button id="simRun" class="btn primary" type="button" disabled>Run simulation</button>
     <p class="meta" id="simMsg"></p>
@@ -594,7 +596,7 @@ $('simRun').onclick = async () => {
   const ll = sim.src.getLatLng();
   const body = {lat: ll.lat, lng: ll.lng, nuclide: $('simNuclide').value,
                 activity_bq: +$('simQ').value * +$('simUnit').value, release_hours: +$('simRel').value,
-                height_m: +$('simH').value, hours: Math.round(+$('simDays').value * 24)};
+                height_m: +$('simH').value, hours: Math.round(+$('simDays').value * 24), terrain: $('simTerrain').checked};
   $('simRun').disabled = true; $('simMsg').textContent = 'Starting…';
   try {
     const r = await fetch(API + '/simulations', {method: 'POST', headers: {'content-type': 'application/json'}, body: JSON.stringify(body)});
@@ -626,7 +628,8 @@ async function showSimResult(m) {
   simRange(m);
   const peak = Math.max(...m.frames.map(f => f.max_usvh || 0));
   $('simInfo').innerHTML = `${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq over ${(+s.release_hours).toFixed(1)} h, ` +
-    `from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; starts ${fmt(s.t0)}, ${Math.round(s.hours / 24)} days. ` +
+    `from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; starts ${fmt(s.t0)}, ${Math.round(s.hours / 24)} days, ` +
+    `${s.terrain === false ? 'flat ground' : 'with terrain'}. ` +
     `Largest added dose rate: <b>${fmtNum(peak)} µSv/h</b>` +
     (peak < 0.05 ? ' (below natural background, 0.05–0.3 µSv/h).' : peak < 0.3 ? ' (within the range of natural background).' : ' (above natural background).');
   $('plFrame').max = m.frames.length - 1;

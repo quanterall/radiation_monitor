@@ -6,9 +6,15 @@
 %%%   + turbulence (V, U / cos lat) / 111 195 m on the member's forecast wind (speed scaled,
 %%%               direction turned) by RK4, then the noise of a horizontal random walk with
 %%%               K_h = 10^4 m^2/s: b = sqrt(2 K_h) / 111 195 m per sqrt(s), lng over cos lat
-%%%   vertical    a particle inside the mixing layer is well mixed in it (a new height each
-%%%               step); one above it stays aloft, out of reach of the ground, until the
-%%%               layer grows to it. Layer depth from the stability class (radmon_dispersion)
+%%%   vertical    a particle inside the mixing layer is well mixed in it (a new height above
+%%%               the ground each step: the layer follows the terrain); one above it keeps its
+%%%               altitude above sea level, so rising ground or a growing layer reaches it.
+%%%               Layer depth from the stability class (radmon_dispersion)
+%%%   terrain     ETOPO1 heights (radmon_terrain). In stable air (classes E, F: N = 0.012,
+%%%               0.02 s^-1) a particle inside the layer can climb about U/N (the dividing
+%%%               streamline height); where the step would take it to ground higher than its
+%%%               altitude + U/N it is blocked: turned along the slope (45°, then 90°, either
+%%%               way, shorter) or held. Neutral and unstable air pass over
 %%%   losses      decay e^(-λ dt); inside the layer, dry deposition 1 - e^(-v_d dt / H);
 %%%               under rain, washout 1 - e^(-Λ(P) dt); deposited activity goes to the ground
 %%%               cell under the particle and decays there
@@ -59,8 +65,12 @@ run({Field, Spec, {SpeedF, DirOff}, Seed, N, PerMember}, _Ctx) ->
     Ps = [{T0 + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
     TEnd = T0 + Hours * 3600,
     #{lats := Lats, lons := Lons} = Field,
+    Tg = case maps:get(terrain, Spec, true) of
+             true -> radmon_terrain:grid();
+             false -> undefined                                   %% flat ground, for comparison
+         end,
     Box = {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)},
-    St = #{ps => Ps, ground => #{}, rand => Rand0, frames => [], t => T0, left => 0.0, box => Box},
+    St = #{ps => Ps, ground => #{}, rand => Rand0, frames => [], t => T0, left => 0.0, box => Box, terrain => Tg},
     #{frames := Frames} = steps(St, T0, TEnd, F, Wind, {Lambda, Vd, Wash}),
     lists:reverse(Frames).
 
@@ -74,8 +84,8 @@ steps(#{t := T} = St, T0, TEnd, F, Wind, Phys) ->
         false -> steps(step(St1, F, Wind, Phys), T0, TEnd, F, Wind, Phys)
     end.
 
-step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, LaMax, LoMin, LoMax}} = St,
-     F, Wind, {Lambda, Vd, Wash}) ->
+step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, LaMax, LoMin, LoMax},
+       terrain := Tg} = St, F, Wind, {Lambda, Vd, Wash}) ->
     T1 = T + ?DT,
     Sun = radmon_dispersion:sun(T),
     Decay = math:exp(-Lambda * ?DT),
@@ -86,17 +96,24 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, 
         ({_, _, _, _, M, _}, {Acc, Ga, Ra, O}) when M =< 0.0 -> {Acc, Ga, Ra, O};
         ({_, La, Lo, _, M, _}, {Acc, Ga, Ra, O})
           when La < LaMin; La > LaMax; Lo < LoMin; Lo > LoMax -> {Acc, Ga, Ra, O + M};
-        ({Tr, La, Lo, Z, M, _}, {Acc, Ga, Ra, O}) ->
+        ({Tr, La, Lo, Z, M, In0}, {Acc, Ga, Ra, O}) ->
             Dt = min(?DT, T1 - max(T, Tr)),
             {[Ny, Nx, Nz], Ra1} = pq_sde:normals(3, Ra),
-            [La1, Lo2] = pq_sde:split_step(F, B, float(max(T, Tr)), [La, Lo], float(Dt), [Ny, Nx]),
-            La2 = max(-89.0, min(89.0, La1)),
+            [La1, Lo1] = pq_sde:split_step(F, B, float(max(T, Tr)), [La, Lo], float(Dt), [Ny, Nx]),
+            Zg0 = radmon_terrain:height(Tg, La, Lo),
+            {La2, Lo2} = terrain_move(Tg, {La, Lo}, {max(-89.0, min(89.0, La1)), Lo1}, Zg0 + Z,
+                                      In0 =/= false andalso Z > 0, Wind, max(T, Tr), Sun),
             {U, V, P, C} = Wind(La2, Lo2, T1),
             H = radmon_dispersion:mixing_height(radmon_dispersion:stability(
                     math:sqrt(U * U + V * V), C, radmon_dispersion:elevation(La2, Lo2, Sun))),
-            Z1 = case Z =< H of
+            %% aloft: the same altitude above sea level over the new ground (at least 10 m above it)
+            Zrel = case In0 of
+                       true -> Z;
+                       _ -> max(10.0, Zg0 + Z - radmon_terrain:height(Tg, La2, Lo2))
+                   end,
+            Z1 = case Zrel =< H of
                      true  -> H * 0.5 * (1 + math:erf(Nz / math:sqrt(2)));  %% uniform in the layer
-                     false -> Z
+                     false -> Zrel
                  end,
             InLayer = Z1 =< H,
             Keep = (case InLayer of true -> math:exp(-Vd * Dt / H); false -> 1.0 end)
@@ -144,6 +161,31 @@ sample(Live, T, Wind, Sun) ->
                  math:sqrt(U * U + V * V), C, radmon_dispersion:elevation(La, Lo, Sun))),
          {La, Lo, case Z =< H of true -> 1; false -> 0 end}
      end || {I, {La, Lo, Z}} <- lists:enumerate(Live), (I - 1) rem Step =:= 0].
+
+%% A step's end, given the terrain: in stable air a particle in the layer can't reach ground
+%% higher than its altitude + U/N; it is turned along the slope, or held.
+terrain_move(undefined, _From, To, _Alt, _InLayer, _Wind, _T, _Sun) -> To;
+terrain_move(_Tg, _From, To, _Alt, false, _Wind, _T, _Sun) -> To;
+terrain_move(Tg, {La, Lo} = From, {La1, Lo1} = To, Alt, true, Wind, T, Sun) ->
+    {U, V, _, C} = Wind(La, Lo, T),
+    Sp = math:sqrt(U * U + V * V),
+    case radmon_dispersion:stability(Sp, C, radmon_dispersion:elevation(La, Lo, Sun)) of
+        Cl when Cl =:= $E; Cl =:= $F ->
+            N = case Cl of $E -> 0.012; $F -> 0.02 end,
+            Ceiling = Alt + max(0.5, Sp) / N,
+            Cos = max(0.01, math:cos(La * ?DEG)),
+            Dx = (Lo1 - Lo) * Cos, Dy = La1 - La,                      %% the step, in local degrees
+            Turn = fun({A, K}) ->
+                R = A * ?DEG,
+                {La + K * (Dx * math:sin(R) + Dy * math:cos(R)), Lo + K * (Dx * math:cos(R) - Dy * math:sin(R)) / Cos}
+            end,
+            Options = [To | [Turn(AK) || AK <- [{45, 0.8}, {-45, 0.8}, {90, 0.6}, {-90, 0.6}]]],
+            case [P || {PLa, PLo} = P <- Options, radmon_terrain:height(Tg, PLa, PLo) =< Ceiling] of
+                [P | _] -> P;
+                [] -> From
+            end;
+        _ -> To
+    end.
 
 cell(La, Lo) -> {floor((La - ?LAT0) / ?CELL), floor((Lo - ?LNG0) / ?CELL)}.
 
