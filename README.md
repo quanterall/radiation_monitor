@@ -9,12 +9,13 @@ Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
 ## What it does
 
 1. **Collects dose rates** from public sources, each polled on its own interval:
-   - BfS ODL (Germany, about 1,570 official stations, hourly)
-   - Radmon.org (citizen stations across the region)
+   - official: BfS ODL (Germany, ~1,570 stations, hourly), ASNR Téléray (France, ~420, 10 min, Licence Ouverte 2.0), STUK via FMI open data (Finland, ~240, 10 min, CC BY 4.0)
+   - citizen: Safecast real-time sensors (CC0, ~90 in the region, most in Ukraine; CPM / 334), Radmon.org
+   - Sensor.Community: its API returned empty results on 2026-12-24; uRADMonitor needs an account
    - Safecast is implemented (`radmon_src_safecast`) but not polled: its API has no European data newer than 2017.
-   - EURDEP is excluded. Its data can't be reused without the providers' written agreement.
+   - EURDEP is excluded. Its public map says its data can't be reused without the providers' written agreement, and all JRC services are down until 3 January. Using it means a request to the EURDEP contact points.
 2. **Learns each station's baseline:** the median of its history, kept in `data/station_hist.dets` so a restart doesn't need a new warm-up. It flags any **excess** above the baseline's noise.
-3. **Fetches the wind forecast:** hourly wind (10 m and 850 hPa), precipitation, cloud cover and 2 m temperature from Open-Meteo, on a 3° grid of 748 points, 72 h ahead, refreshed every 3 h.
+3. **Fetches the weather forecast** (paced to stay inside Open-Meteo's free limits of 600 calls a minute, 5,000 an hour and 10,000 a day; saved in the data volume, so a restart within 3 h makes no calls): hourly wind (10 m and 850 hPa), precipitation, cloud cover and 2 m temperature from Open-Meteo, on a 3° grid of 748 points, 72 h ahead, refreshed every 3 h.
 4. **Predicts, for each selected point (an eSE entity):** baseline + rain washout (radon progeny) + plume. The plume is carried by Lagrangian puffs on the forecast wind, released from stations whose excess is official or corroborated. It runs as a 5-member wind ensemble, giving a mean and a min–max band.
 
 5. **Alerts through eSE:** a point whose forecast reaches "low" or above, or that a plume reaches, raises a limit alert and becomes degraded. Its procedure `alert-on-forecast` proposes `publish_alert` when the forecast level rises. eSE's Safety Validator decides it with `radmon_alert_rules`: a minimum level, and no repeat at the same or a lower level within 6 h. Each regional manager aggregates its points and opens an incident when any are degraded.

@@ -6,6 +6,11 @@
 %%% Transport wind = mean of the 10 m and the 850 hPa wind (a boundary-layer average);
 %%% where 850 hPa is missing (terrain above it), the 10 m wind alone.
 %%%
+%%% Open-Meteo's free tier allows 600 calls a minute, 5 000 an hour, 10 000 a day, and each
+%%% location is a call: the grid is fetched 50 points every 7 s (~430 a minute, ~2 min in all),
+%%% a 429 waits 30 min, and the field is saved in the data directory, so a restart within
+%%% 3 h of the last fetch reuses it and costs no calls.
+%%%
 %%% The field is kept in persistent_term: it changes every 3 h and is read by every
 %%% puff step and every receptor.
 %%%   #{lats, lons :: tuple(float()), times :: tuple(unix s),
@@ -20,9 +25,11 @@
 -define(URL, "https://api.open-meteo.com/v1/forecast").
 -define(LATS, [12.0 + 3.0 * I || I <- lists:seq(0, 21)]).
 -define(LONS, [-30.0 + 3.0 * I || I <- lists:seq(0, 33)]).
--define(BATCH, 60).
--define(REFRESH_MS, 3 * 3600 * 1000).
+-define(BATCH, 50).
+-define(BATCH_GAP_MS, 7000).
+-define(REFRESH_S, 3 * 3600).
 -define(RETRY_MS, 10 * 60 * 1000).
+-define(RATE_LIMITED_MS, 30 * 60 * 1000).
 -define(PT_KEY, {?MODULE, field}).
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
@@ -63,8 +70,31 @@ grid_at(T) ->
 %% ── gen_server ────────────────────────────────────────────────────────────
 
 init([]) ->
-    self() ! refresh,
+    %% a saved field younger than the refresh interval is used as it is
+    case load_saved() of
+        {ok, #{fetched_at := At} = Field} ->
+            persistent_term:put(?PT_KEY, Field),
+            Age = erlang:system_time(second) - At,
+            logger:info("[wind] using the saved forecast (~b min old)", [Age div 60]),
+            radmon_plume:wind_updated(),
+            erlang:send_after(max(0, ?REFRESH_S - Age) * 1000, self(), refresh);
+        none ->
+            self() ! refresh
+    end,
     {ok, #{}}.
+
+saved_file() -> filename:join(radmon_config:data_dir(), "wind_field.bin").
+
+load_saved() ->
+    try
+        {ok, Bin} = file:read_file(saved_file()),
+        #{fetched_at := At} = Field = binary_to_term(Bin, [safe]),
+        case erlang:system_time(second) - At < ?REFRESH_S of
+            true  -> {ok, Field};
+            false -> none
+        end
+    catch _:_ -> none
+    end.
 
 handle_call(_, _, S) -> {reply, ok, S}.
 handle_cast(_, S) -> {noreply, S}.
@@ -75,10 +105,15 @@ handle_info(refresh, S) ->
     {noreply, S};
 handle_info({fetched, {ok, Field}}, S) ->
     persistent_term:put(?PT_KEY, Field),
+    _ = file:write_file(saved_file(), term_to_binary(Field, [compressed])),
     logger:info("[wind] forecast updated: ~b points x ~b hours",
                 [tuple_size(element(1, maps:get(data, Field))), tuple_size(maps:get(times, Field))]),
     radmon_plume:wind_updated(),
-    erlang:send_after(?REFRESH_MS, self(), refresh),
+    erlang:send_after(?REFRESH_S * 1000, self(), refresh),
+    {noreply, S};
+handle_info({fetched, {error, {http, 429}}}, S) ->
+    logger:warning("[wind] Open-Meteo rate limit reached, next try in 30 min"),
+    erlang:send_after(?RATE_LIMITED_MS, self(), refresh),
     {noreply, S};
 handle_info({fetched, {error, Why}}, S) ->
     logger:warning("[wind] forecast fetch failed, keeping the previous one: ~p", [Why]),
@@ -93,19 +128,24 @@ safe_fetch() ->
 
 fetch() ->
     Coords = [{La, Lo} || La <- ?LATS, Lo <- ?LONS],
-    Results = [begin timer:sleep(2000), retry(fun() -> fetch_batch(B) end, 3) end
-               || B <- chunks(Coords, ?BATCH)],
-    case [E || {error, _} = E <- Results] of
-        [E | _] -> E;          %% a partial field would be wrong, keep the old one
-        [] ->
-            Series = lists:append([L || {ok, L} <- Results]),
-            build(Series)
+    batches(chunks(Coords, ?BATCH), []).
+
+%% Batch after batch, paced; the first failure ends the fetch (a partial field would be
+%% wrong, the old one is kept).
+batches([], Acc) -> build(lists:append(lists:reverse(Acc)));
+batches([B | Rest], Acc) ->
+    case retry(fun() -> fetch_batch(B) end, 3) of
+        {ok, L} ->
+            Rest =/= [] andalso timer:sleep(?BATCH_GAP_MS),
+            batches(Rest, [L | Acc]);
+        {error, _} = E -> E
     end.
 
-%% Open-Meteo answers an occasional 503 under load.
+%% Open-Meteo answers an occasional 503 under load; a 429 is not retried here.
 retry(F, N) ->
     case F() of
         {ok, _} = Ok -> Ok;
+        {error, {http, 429}} = E -> E;
         {error, _} = E when N =< 1 -> E;
         {error, _} -> timer:sleep(5000), retry(F, N - 1)
     end.

@@ -24,6 +24,11 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #layers label{margin-right:8px;font-size:12px;white-space:nowrap}
 #detail{right:10px;bottom:24px;width:min(380px,calc(100% - 40px));display:none}
 #detail h2{font-size:15px;margin:0 0 4px}
+.pt{transform:translate(-50%,-50%);background:var(--bg);color:var(--ink);border-radius:12px;padding:2px 7px;
+    font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005;cursor:pointer}
+.pt i{display:none}
+.pt.dot{padding:0;width:10px;height:10px;border-radius:50%;box-shadow:0 0 0 2px var(--panel),0 1px 3px #0006}
+.pt.dot span{display:none}
 #detail .close{float:right;cursor:pointer;border:0;background:none;color:var(--muted);font-size:18px}
 #legend{left:10px;bottom:24px;font-size:12px}
 #legend .bar{width:220px;height:10px;border-radius:5px;margin:6px 0 2px}
@@ -113,7 +118,7 @@ const map = L.map('map', {preferCanvas: true, zoomControl: !embed})
 // Basemap: OpenStreetMap's standard tiles (no key; their policy allows light use like a preview).
 // Production should pass its own tile server: ?tiles=https://tiles.example/{z}/{x}/{y}.png
 L.tileLayer(qs.get('tiles') || 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-  {attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · data: BfS, Radmon.org, Open-Meteo',
+  {attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors · dose rates: BfS, ASNR Téléray (Licence Ouverte 2.0), STUK/FMI (CC BY 4.0), Safecast (CC0), Radmon.org · weather: Open-Meteo',
    maxZoom: 12, className: 'basemap'}).addTo(map);
 
 const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerGroup(), plume: L.layerGroup()};
@@ -325,11 +330,33 @@ function drawPoints() {
     const h = f.hours.find(x => x.t >= (t || 0)) || f.hours[0];
     const bg = doseColor(h.max);
     const m = L.marker([f.lat, f.lng], {icon: L.divIcon({className: '', iconSize: null,
-      html: `<div style="transform:translate(-50%,-50%);background:${bg};color:${inkOn(bg)};border-radius:12px;padding:2px 7px;font:600 11px system-ui;white-space:nowrap;box-shadow:0 1px 3px #0005">${f.name} ${h.mean.toFixed(2)}</div>`})});
+      html: `<div class="pt" style="--bg:${bg};--ink:${inkOn(bg)}"><i></i><span>${f.name} ${h.mean.toFixed(2)}</span></div>`}),
+      title: `${f.name}: ${h.mean.toFixed(3)} µSv/h`, riseOnHover: true});
+    m._prio = h.max;
     m.on('click', () => showDetail(f));
     layers.points.addLayer(m);
   });
+  declutter();
 }
+
+// Labels that would overlap a more important one (higher forecast; then west to east)
+// shrink to a dot of their colour: still visible, hoverable for the name, clickable.
+function declutter() {
+  const ms = [];
+  layers.points.eachLayer(m => ms.push(m));
+  ms.sort((a, b) => b._prio - a._prio || a.getLatLng().lng - b.getLatLng().lng);
+  const kept = [];
+  for (const m of ms) {
+    const el = m.getElement && m.getElement(); if (!el) continue;
+    const box = el.firstElementChild;
+    box.classList.remove('dot');
+    const r = box.getBoundingClientRect(), pad = 2;
+    const hit = kept.some(k => r.left < k.right + pad && r.right > k.left - pad &&
+                               r.top < k.bottom + pad && r.bottom > k.top - pad);
+    if (hit) box.classList.add('dot'); else kept.push(r);
+  }
+}
+map.on('zoomend', declutter);
 
 function chart(f) {
   const W = 340, H = 130, P = 26, hs = f.hours;
@@ -373,12 +400,13 @@ async function refresh() {
   const st = document.getElementById('status');
   try {
     const n = await loadStations();
-    await Promise.all([loadForecasts(), loadPlume(), loadWind().catch(() => {})]);
+    let windOk = true;
+    await Promise.all([loadForecasts(), loadPlume(), loadWind().catch(() => { windOk = false; })]);
     const now = Date.now() / 1000;
     if (forecasts[0]) times = forecasts[0].hours.map(h => h.t);
     slider.max = Math.max(0, times.length - 1);
     if (!slider.dataset.init) { hourIdx = Math.max(0, times.findIndex(t => t >= now - 3600)); slider.value = hourIdx; slider.dataset.init = 1; slider.oninput(); }
-    st.textContent = `${n} stations`;
+    st.textContent = `${n} stations` + (windOk ? '' : ' · wind forecast unavailable');
     const focus = qs.get('point'); if (focus) { const f = forecasts.find(x => x.id === focus); if (f) showDetail(f); }
   } catch (e) { st.textContent = 'data unavailable'; }
 }

@@ -1,0 +1,96 @@
+{
+ "features": [
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     2.894,
+     42.7
+    ]
+   },
+   "properties": {
+    "irsnId": 1397,
+    "publicName": "PERPIGNAN",
+    "validation": "valide",
+    "libelle": "VA",
+    "doseRateRaw": 1,
+    "bruitdefond": 109,
+    "doseRateNet": 0,
+    "measurementDate": "2026-12-24T09:00:00+00:00",
+    "measState": 1
+   },
+   "time": "2026-12-24T10:20:51.000Z",
+   "id": "6b2cf1e5af1868202b81c462"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     2.894,
+     42.7
+    ]
+   },
+   "properties": {
+    "irsnId": 1397,
+    "publicName": "PERPIGNAN",
+    "validation": "valide",
+    "libelle": "VA",
+    "doseRateRaw": 104,
+    "bruitdefond": 109,
+    "doseRateNet": 0,
+    "measurementDate": "2026-12-24T10:20:51+00:00",
+    "measState": 1
+   },
+   "time": "2026-12-24T10:20:51.000Z",
+   "id": "6b2cf1e5af1868202b81c462"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     6.861,
+     47.638
+    ]
+   },
+   "properties": {
+    "irsnId": 1349,
+    "publicName": "BELFORT",
+    "validation": "valide",
+    "libelle": "VA",
+    "doseRateRaw": 69,
+    "bruitdefond": 72,
+    "doseRateNet": 0,
+    "measurementDate": "2026-12-24T10:20:31+00:00",
+    "measState": 1
+   },
+   "time": "2026-12-24T10:20:31.000Z",
+   "id": "6b2cf1e5af1868202b81c432"
+  },
+  {
+   "type": "Feature",
+   "geometry": {
+    "type": "Point",
+    "coordinates": [
+     4.798,
+     50.108
+    ]
+   },
+   "properties": {
+    "irsnId": 1477,
+    "publicName": "CHOOZ",
+    "validation": "non valide",
+    "libelle": "NVA",
+    "doseRateRaw": 70,
+    "bruitdefond": 74,
+    "doseRateNet": 0,
+    "measurementDate": "2026-12-24T10:00:46+00:00",
+    "measState": 1
+   },
+   "time": "2026-12-24T10:00:46.000Z",
+   "id": "6b2cf1e5af1868202b81c497"
+  }
+ ]
+}

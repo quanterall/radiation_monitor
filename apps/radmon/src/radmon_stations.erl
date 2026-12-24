@@ -31,9 +31,10 @@
 -define(STALE_S, 6 * 3600).
 -define(CORROBORATE_KM, 50.0).
 
-%% radmon_src_safecast is not polled: its measurements API has nothing newer than 2017 in
-%% Europe (checked 2026-12-24); its real-time sensors need another endpoint.
-sources() -> [radmon_src_bfs, radmon_src_radmon].
+%% radmon_src_safecast (the measurements API) is not polled: it has nothing newer than 2017 in
+%% Europe (checked 2026-12-24); Safecast's real-time sensors are radmon_src_safecast_rt.
+sources() -> [radmon_src_bfs, radmon_src_teleray, radmon_src_stuk, radmon_src_safecast_rt,
+              radmon_src_radmon].
 
 start_link() -> gen_server:start_link({local, ?MODULE}, ?MODULE, [], []).
 
