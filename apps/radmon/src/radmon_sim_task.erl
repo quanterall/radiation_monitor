@@ -32,7 +32,7 @@
 -module(radmon_sim_task).
 -behaviour(pq_task).
 
--export([run/2, describe/1, cell/2, cell_center/1, cell_area/1]).
+-export([run/2, describe/1, new/6, advance/3, take_frames/1, cell/2, cell_center/1, cell_area/1]).
 
 -define(DT, 1800).
 -define(FRAME_S, (3 * 3600)).
@@ -44,40 +44,54 @@
 -define(LNG0, -30.0).
 -define(SAMPLE, 100).          %% particles a task shows per frame
 
-run({Field, Spec, {SpeedF, DirOff}, Seed, N, PerMember}, _Ctx) ->
-    #{lat := SLat, lng := SLng, t0 := T0, hours := Hours, release_s := RelS,
-      height_m := Z0, activity_bq := Q, nuclide := Nu} = Spec,
-    #{half_life_s := Half, vd := Vd, washout := Wash} = Nu,
-    Lambda = math:log(2) / Half,
+run({Field, Spec, Member, Seed, N, PerMember}, _Ctx) ->
+    St = advance(new(Field, Spec, Member, Seed, N, PerMember),
+                 maps:get(t0, Spec) + maps:get(hours, Spec) * 3600, Field),
+    {Frames, _} = take_frames(St),
+    Frames.
+
+%% A run's state without the weather field or the terrain (an eSE owner keeps it and snapshots
+%% it every step): its particles, ground, random stream, and the frames not taken yet.
+%% A source may start later than the run (start_s after t0).
+new(Field, Spec, Member, Seed, N, PerMember) ->
+    #{lat := SLat, lng := SLng, t0 := T0, release_s := RelS, height_m := Z0, activity_bq := Q} = Spec,
+    Start = T0 + maps:get(start_s, Spec, 0),
+    Mass = Q / PerMember,
+    %% particle: {ReleaseT, Lat, Lng, Z, Activity (Bq), InLayer}
+    Ps = [{Start + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
+    #{lats := Lats, lons := Lons} = Field,
+    Box = {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)},
+    #{spec => Spec, member => Member, ps => Ps, ground => #{}, rand => pq_sde:stream(Seed), frames => [],
+      t => T0, left => 0.0, box => Box, last_frame => undefined}.
+
+%% Step the state to ToT (unix s), recording a frame at every 3 h mark on the way.
+advance(#{spec := Spec, member := {SpeedF, DirOff}, t := T} = St, ToT, Field) when T < ToT ->
+    #{t0 := T0, nuclide := #{half_life_s := Half, vd := Vd, washout := Wash}} = Spec,
     R = DirOff * ?DEG,
-    Wind = fun(La, Lo, T) ->
-        {U0, V0, P, C, _} = radmon_wind:sample(Field, La, Lo, T),
+    Wind = fun(La, Lo, Tw) ->
+        {U0, V0, P, C, _} = radmon_wind:sample(Field, La, Lo, Tw),
         {(U0 * math:cos(R) + V0 * math:sin(R)) * SpeedF,
          (-U0 * math:sin(R) + V0 * math:cos(R)) * SpeedF, P, C}
     end,
-    F = fun(T, [La, Lo]) ->
-        {U, V, _, _} = Wind(La, Lo, T),
+    F = fun(Tf, [La, Lo]) ->
+        {U, V, _, _} = Wind(La, Lo, Tf),
         [V / ?M_PER_DEG, U / (?M_PER_DEG * max(0.01, math:cos(La * ?DEG)))]
     end,
-    Rand0 = pq_sde:stream(Seed),
-    Mass = Q / PerMember,
-    %% particle: {ReleaseT, Lat, Lng, Z, Activity (Bq), Released}
-    Ps = [{T0 + RelS * (I - 0.5) / N, SLat, SLng, Z0, Mass, false} || I <- lists:seq(1, N)],
-    TEnd = T0 + Hours * 3600,
-    #{lats := Lats, lons := Lons} = Field,
     Tg = case maps:get(terrain, Spec, true) of
              true -> radmon_terrain:grid();
              false -> undefined                                   %% flat ground, for comparison
          end,
-    Box = {element(1, Lats), element(tuple_size(Lats), Lats), element(1, Lons), element(tuple_size(Lons), Lons)},
-    St = #{ps => Ps, ground => #{}, rand => Rand0, frames => [], t => T0, left => 0.0, box => Box, terrain => Tg},
-    #{frames := Frames} = steps(St, T0, TEnd, F, Wind, {Lambda, Vd, Wash}),
-    lists:reverse(Frames).
+    St1 = steps(St#{terrain => Tg}, T0, ToT, F, Wind, {math:log(2) / Half, Vd, Wash}),
+    maps:remove(terrain, St1);
+advance(St, _ToT, _Field) -> St.
+
+%% The frames recorded so far, oldest first, and the state without them.
+take_frames(#{frames := Fs} = St) -> {lists:reverse(Fs), St#{frames := []}}.
 
 steps(#{t := T} = St, T0, TEnd, F, Wind, Phys) ->
-    St1 = case (T - T0) rem ?FRAME_S of
-              0 -> frame(St, T0, Wind);
-              _ -> St
+    St1 = case (T - T0) rem ?FRAME_S =:= 0 andalso maps:get(last_frame, St) =/= T of
+              true -> frame(St, T0, Wind);
+              false -> St
           end,
     case T >= TEnd of
         true -> St1;
@@ -130,7 +144,7 @@ step(#{t := T, ps := Ps, ground := G, rand := Rd, left := Left0, box := {LaMin, 
     St#{t := T1, ps := lists:reverse(Ps1), ground := G2, rand := Rd1, left := (Left0 + Out) * Decay}.
 
 %% Air concentration near the ground from the particles inside the layer; the ground as it is.
-frame(#{t := T, ps := Ps, ground := G, frames := Fs, left := Left} = St, _T0, Wind) ->
+frame(#{t := T, ps := Ps, ground := G, frames := Fs, left := Left, spec := Spec} = St, _T0, Wind) ->
     Sun = radmon_dispersion:sun(T),
     {Air, Aloft} = lists:foldl(fun
         ({Tr, _, _, _, _, _}, Acc) when Tr > T -> Acc;
@@ -149,12 +163,14 @@ frame(#{t := T, ps := Ps, ground := G, frames := Fs, left := Left} = St, _T0, Wi
     end, {#{}, 0.0}, Ps),
     Live = [{La, Lo, Z} || {Tr, La, Lo, Z, M, _} <- Ps, Tr =< T, M > 0.0],
     Airborne = lists:sum([M || {Tr, _, _, _, M, _} <- Ps, Tr =< T]),
-    St#{frames := [#{t => T, air => Air, ground => G, airborne_bq => Airborne,
-                     aloft_bq => Aloft, left_bq => Left, pts => sample(Live, T, Wind, Sun)} | Fs]}.
+    St#{last_frame := T,
+        frames := [#{t => T, air => Air, ground => G, airborne_bq => Airborne,
+                     aloft_bq => Aloft, left_bq => Left,
+                     pts => sample(Live, T, Wind, Sun, maps:get(sample, Spec, ?SAMPLE))} | Fs]}.
 
-%% Every n-th live particle, up to ?SAMPLE: {Lat, Lng, 1 inside the mixing layer | 0 aloft}.
-sample(Live, T, Wind, Sun) ->
-    Step = max(1, length(Live) div ?SAMPLE),
+%% Every n-th live particle, up to Max: {Lat, Lng, 1 inside the mixing layer | 0 aloft}.
+sample(Live, T, Wind, Sun, Max) ->
+    Step = max(1, length(Live) div Max),
     [begin
          {U, V, _, C} = Wind(La, Lo, T),
          H = radmon_dispersion:mixing_height(radmon_dispersion:stability(

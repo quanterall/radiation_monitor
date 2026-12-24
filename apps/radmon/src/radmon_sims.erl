@@ -58,16 +58,48 @@ frame(Id, K) ->
 
 %% ── Validation ────────────────────────────────────────────────────────────
 
-validate(#{<<"lat">> := La, <<"lng">> := Lo, <<"nuclide">> := NuId,
-           <<"activity_bq">> := Q} = P) when is_number(La), is_number(Lo), is_number(Q) ->
+-define(MAX_SOURCES, 50).
+
+%% One source (lat, lng at the top) or several ("sources": [{lat, lng, and optionally nuclide,
+%% activity_bq, release_hours, height_m, start_hours}]); a source's missing fields come from the
+%% top. Result: the run's spec, with a list of full single-source specs in sources.
+validate(#{} = P) ->
+    Hours = round(num(maps:get(<<"hours">>, P, 240), 240)),     %% up to 30 days
+    Srcs = case maps:get(<<"sources">>, P, undefined) of
+               L when is_list(L), L =/= [] -> L;
+               _ -> [maps:with([<<"lat">>, <<"lng">>], P)]
+           end,
+    Checks = [{too_many_sources, length(Srcs) > ?MAX_SOURCES},
+              {hours_out_of_range, Hours < 6 orelse Hours > 720}],
+    case [E || {E, true} <- Checks] of
+        [E | _] -> {error, E};
+        [] ->
+            case collect([source(maps:merge(maps:without([<<"sources">>], P), S), Hours) || S <- Srcs]) of
+                {ok, [First | _] = Specs} ->
+                    {ok, First#{hours => Hours, sources => Specs,
+                                activity_bq => lists:sum([A || #{activity_bq := A} <- Specs]),
+                                terrain => maps:get(<<"terrain">>, P, true) =/= false}};
+                E -> E
+            end
+    end;
+validate(_) -> {error, bad_request}.
+
+collect(Rs) ->
+    case [E || {error, _} = E <- Rs] of
+        [E | _] -> E;
+        [] -> {ok, [S || {ok, S} <- Rs]}
+    end.
+
+source(#{<<"lat">> := La, <<"lng">> := Lo, <<"nuclide">> := NuId, <<"activity_bq">> := Q} = P, Hours)
+  when is_number(La), is_number(Lo), is_number(Q) ->
     RelH = num(maps:get(<<"release_hours">>, P, 6), 6),
     Height = num(maps:get(<<"height_m">>, P, 50), 50),
-    Hours = round(num(maps:get(<<"hours">>, P, 240), 240)),     %% up to 30 days
+    StartH = num(maps:get(<<"start_hours">>, P, 0), 0),
     Checks = [{outside_region, not radmon_config:in_region(float(La), float(Lo))},
               {activity_out_of_range, Q < 1.0e6 orelse Q > 1.0e20},
               {release_hours_out_of_range, RelH < 0 orelse RelH > 240},
               {height_out_of_range, Height < 0 orelse Height > 3000},
-              {hours_out_of_range, Hours < 6 orelse Hours > 720}],
+              {start_out_of_range, StartH < 0 orelse StartH >= Hours}],
     case [E || {E, true} <- Checks] of
         [E | _] -> {error, E};
         [] ->
@@ -76,11 +108,11 @@ validate(#{<<"lat">> := La, <<"lng">> := Lo, <<"nuclide">> := NuId,
                     {ok, #{lat => float(La), lng => float(Lo), nuclide => Nu,
                            terrain => maps:get(<<"terrain">>, P, true) =/= false,
                            activity_bq => float(Q), release_s => max(600.0, RelH * 3600.0),
-                           height_m => float(Height), hours => Hours}};
+                           height_m => float(Height), hours => Hours, start_s => round(StartH * 3600)}};
                 E -> E
             end
     end;
-validate(_) -> {error, bad_request}.
+source(_, _) -> {error, bad_source}.
 
 num(X, _) when is_number(X) -> X;
 num(_, D) -> D.
@@ -131,6 +163,7 @@ handle_call({start, Params}, _From, S) ->
             Last = element(tuple_size(Ts), Ts),
             Hours = min(maps:get(hours, Spec0), (Last - T0) div 3600),
             Spec = Spec0#{t0 => T0, hours => Hours,
+                          sources => [Src#{t0 => T0, hours => Hours} || Src <- maps:get(sources, Spec0)],
                           extended_from => maps:get(extended_from, Field, null)},
             Id = binary:encode_hex(crypto:strong_rand_bytes(5), lowercase),
             Meta = #{id => Id, status => running, created => Now, spec => public(Spec)},
@@ -189,13 +222,37 @@ playback_json(Frames) ->
                    end || Fr <- Frames]})).
 
 public(Spec) ->
-    Nu = maps:get(nuclide, Spec),
-    (maps:without([nuclide], Spec))#{nuclide => maps:with([id, name], Nu),
-                                     release_hours => maps:get(release_s, Spec) / 3600}.
+    Pub = fun(S) ->
+        (maps:with([lat, lng, activity_bq, height_m], S))#{
+            nuclide => maps:with([id, name], maps:get(nuclide, S)),
+            release_hours => maps:get(release_s, S) / 3600, start_hours => maps:get(start_s, S, 0) / 3600}
+    end,
+    Srcs = maps:get(sources, Spec, [Spec]),
+    Nus = lists:usort([maps:get(id, maps:get(nuclide, S)) || S <- Srcs]),
+    (maps:without([nuclide, sources], Spec))#{
+        nuclide => case Nus of
+                       [_] -> maps:with([id, name], maps:get(nuclide, Spec));
+                       _ -> #{id => <<"mixed">>, name => iolist_to_binary(["mixed (", lists:join(", ", Nus), ")"])}
+                   end,
+        release_hours => maps:get(release_s, Spec) / 3600,
+        sources => [Pub(S) || S <- Srcs]}.
 
 %% ── The run ───────────────────────────────────────────────────────────────
 
-run(Field, Spec) ->
+%% On eSE, on a node of its own (radmon_sim_node): any number of sources. If that node can't be
+%% started, a single source runs as PQCF tasks on this node instead.
+run(Field, #{sources := Srcs}) ->
+    try radmon_sim_node:run(Field, radmon_terrain:grid(), Srcs, #{}) of
+        {Frames, Info} ->
+            logger:info("[sim] on eSE: ~b sources, ~b entities on ~b partitions, ~.1f s",
+                        [length(Srcs), maps:get(entities, Info), maps:get(partitions, Info), maps:get(seconds, Info)]),
+            {ok, Frames, (summary(Frames))#{engine => maps:merge(#{name => <<"eSE">>}, maps:with([entities, partitions, particles_per_entity, seconds], Info))}}
+    catch C:E when length(Srcs) =:= 1 ->
+        logger:warning("[sim] eSE node failed (~p:~p), running as PQCF tasks", [C, E]),
+        run_tasks(Field, hd(Srcs))
+    end.
+
+run_tasks(Field, Spec) ->
     Members = lists:enumerate(radmon_dispersion:ensemble()),
     PerMember = ?BATCHES * ?PARTICLES_PER_BATCH,
     Tasks = [{pq_task, radmon_sim_task,
@@ -205,7 +262,7 @@ run(Field, Spec) ->
     Results = pq_rexec:map(Tasks, application:get_env(radmon, plume_exec, local),
                            #{task_timeout => 1_800_000}),
     Frames = merge(Results, length(Members), maps:get(nuclide, Spec), maps:get(activity_bq, Spec) / 1.0e15),
-    {ok, Frames, summary(Frames)}.
+    {ok, Frames, (summary(Frames))#{engine => #{name => <<"PQCF tasks">>}}}.
 
 %% Ensemble mean per frame: the tasks' cell values summed, over the number of members.
 %% A task's air is already a concentration (Bq/m^3); its ground is the activity in the cell

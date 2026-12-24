@@ -89,6 +89,16 @@ validate_test() ->
     ?assertEqual({error, unknown_nuclide}, radmon_sims:validate(Ok#{<<"nuclide">> => <<"pu239">>})),
     ?assertEqual({error, activity_out_of_range}, radmon_sims:validate(Ok#{<<"activity_bq">> => 1.0e25})),
     ?assertMatch({ok, #{hours := 720}}, radmon_sims:validate(Ok#{<<"hours">> => 720})),
+    %% several sources: each inherits the top's fields, may override them
+    {ok, #{sources := [A, B], activity_bq := Sum}} =
+        radmon_sims:validate(Ok#{<<"sources">> => [#{<<"lat">> => 42.0, <<"lng">> => 25.0},
+                                                   #{<<"lat">> => 45.0, <<"lng">> => 20.0, <<"nuclide">> => <<"i131">>,
+                                                     <<"activity_bq">> => 2.0e15, <<"start_hours">> => 12}]}),
+    ?assertMatch(#{nuclide := #{id := <<"cs137">>}, start_s := 0}, A),
+    ?assertMatch(#{nuclide := #{id := <<"i131">>}, start_s := 43200}, B),
+    ?assert(abs(Sum - 3.0e15) < 1.0),
+    ?assertEqual({error, too_many_sources},
+                 radmon_sims:validate(Ok#{<<"sources">> => [#{<<"lat">> => 42.0, <<"lng">> => 25.0} || _ <- lists:seq(1, 51)]})),
     ?assertEqual({error, hours_out_of_range}, radmon_sims:validate(Ok#{<<"hours">> => 721})).
 
 particles_are_sampled_test() ->
@@ -132,3 +142,22 @@ ridge_cases() ->
     ?assert(Flat > 10.55),                                      %% ~10.69 without terrain
     ?assert(Blocked < 10.35),                                   %% held west of the ridge
     ?assert(Neutral > 12.0).                                    %% neutral air goes over
+
+%% Several sources on eSE, on a peer node: one entity per source and wind variant, stepped by
+%% eSE's clock; the merged totals close (Cs-137 hardly decays in a day, I-131 by 8 %), and the
+%% cluster manager's sum agrees with the frames.
+multi_source_on_ese_test_() ->
+    {timeout, 120, fun() ->
+        {T0, F} = field(0.0),
+        S1 = spec(T0, <<"cs137">>),
+        S2 = (spec(T0, <<"i131">>))#{lat => 50.0, lng => 5.0},
+        {Frames, Info} = radmon_sim_node:run(F, undefined, [S1, S2], #{particles => 300}),
+        ?assertEqual(9, length(Frames)),
+        ?assertMatch(#{entities := 10}, Info),
+        #{airborne_bq := Ab, deposited_bq := Dp, left_bq := Lf, cells := Cells} = lists:last(Frames),
+        Expected = 1.0e15 + 1.0e15 * math:exp(-math:log(2) / (8.04 * 86400) * (24 * 3600 - 1800)),
+        ?assert(abs(Ab + Dp + Lf - Expected) / Expected < 0.02),
+        ?assert(length(Cells) > 10),
+        #{manager_totals := #{airborne_bq := MAb}} = Info,
+        ?assert(abs(MAb - Ab) / Ab < 0.01)
+    end}.

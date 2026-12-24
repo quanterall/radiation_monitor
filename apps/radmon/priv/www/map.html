@@ -109,9 +109,9 @@ svg text{fill:var(--muted);font-size:10px}
   <button class="close" id="simClose" aria-label="Close simulation">×</button>
   <h2>Release simulation</h2>
   <div id="simForm">
-    <p class="meta" id="simWhere">Click the map where the source is.</p>
+    <p class="meta" id="simWhere">Click the map to add sources (up to 50); click a source to remove it.</p>
     <label>Nuclide <select id="simNuclide"></select></label>
-    <label>Activity released <span class="row"><input id="simQ" type="number" min="1" step="any" value="1">
+    <label>Activity per source <span class="row"><input id="simQ" type="number" min="1" step="any" value="1">
       <select id="simUnit"><option value="1e9">GBq</option><option value="1e12" selected>TBq</option><option value="1e15">PBq</option></select></span></label>
     <label>Release over <span class="row"><input id="simRel" type="number" min="0" max="240" value="6"> hours</span></label>
     <label>Release height <span class="row"><input id="simH" type="number" min="0" max="3000" value="50"> m</span></label>
@@ -513,7 +513,7 @@ function simColor(v, sc) {
 const fmtNum = v => v >= 1e4 || v < 1e-2 ? v.toExponential(1) : v.toPrecision(3);
 const $ = id => document.getElementById(id);
 // sim.id is set while a finished run is on the map; the panel and the player bar are views of it.
-const sim = {layer: L.layerGroup().addTo(map), src: null, nuclides: [], id: null, meta: null, pdata: null,
+const sim = {layer: L.layerGroup().addTo(map), srcs: [], nuclides: [], id: null, meta: null, pdata: null,
              frames: {}, k: 0, pos: 0, end: 0, playing: false, placing: false, curT: null, windT: null};
 
 // Particles on their own canvas, drawn from the preloaded frames: fast enough to play a month
@@ -563,38 +563,45 @@ async function openSim() {
 function showSimForm() {
   $('simForm').hidden = false; $('simResult').hidden = true;
   sim.placing = true; document.body.classList.add('placing');
-  $('simWhere').textContent = sim.src ? `Source at ${sim.src.getLatLng().lat.toFixed(3)}, ${sim.src.getLatLng().lng.toFixed(3)} (click the map to move it)` : 'Click the map where the source is.';
-  $('simRun').disabled = !sim.src;
+  sourcesText();
 }
+function sourcesText() {
+  const n = sim.srcs.length;
+  $('simWhere').textContent = n ? `${n} source${n > 1 ? 's' : ''} placed. Click the map to add more (up to 50); click a source to remove it.`
+                                : 'Click the map to add sources (up to 50); click a source to remove it.';
+  $('simRun').disabled = !n;
+}
+function addSource(ll) {
+  if (sim.srcs.length >= 50) return;
+  const m = L.marker(ll, {title: 'Release source (click to remove)', icon: srcIcon()}).addTo(map);
+  m.on('click', () => { if (!sim.placing) return; map.removeLayer(m); sim.srcs = sim.srcs.filter(x => x !== m); sourcesText(); });
+  sim.srcs.push(m);
+}
+function removeSources() { sim.srcs.forEach(m => map.removeLayer(m)); sim.srcs = []; }
 function showSimDetails() { $('sim').hidden = false; $('simForm').hidden = true; $('simResult').hidden = false; }
 // The panel's ×: hide the panel only; a simulation on the map stays, with its player bar.
 function hideSimPanel() { $('sim').hidden = true; sim.placing = false; document.body.classList.remove('placing'); }
 // Remove the simulation from the map (the player's ✕, or a new simulation).
 function clearSim() {
   pause(); sim.layer.clearLayers(); simCanvas.draw(null);
-  if (sim.src) { map.removeLayer(sim.src); sim.src = null; }
+  removeSources();
   sim.id = null; sim.meta = null; sim.pdata = null; sim.frames = {}; sim.curT = null;
   $('player').hidden = true; document.body.classList.remove('simmode');
   loadWind().catch(() => {});                   // the wind back to the map's own hour
 }
 const srcIcon = () => L.divIcon({className: '', iconSize: null, html: '<div class="pt" style="--bg:#7a3bbf;--ink:#fff">☢ source</div>'});
-map.on('click', e => {
-  if (!sim.placing) return;
-  if (sim.src) sim.src.setLatLng(e.latlng);
-  else sim.src = L.marker(e.latlng, {title: 'Release source', icon: srcIcon()}).addTo(map);
-  $('simWhere').textContent = `Source at ${e.latlng.lat.toFixed(3)}, ${e.latlng.lng.toFixed(3)} (click the map to move it)`;
-  $('simRun').disabled = false;
-});
+map.on('click', e => { if (sim.placing) { addSource(e.latlng); sourcesText(); } });
 $('simBtn').onclick = openSim;
 $('simClose').onclick = hideSimPanel;
-$('simNew').onclick = () => { const src = sim.src && sim.src.getLatLng(); clearSim();
-  if (src) sim.src = L.marker(src, {title: 'Release source', icon: srcIcon()}).addTo(map); showSimForm(); };
+$('simNew').onclick = () => { const keep = sim.srcs.map(m => m.getLatLng()); clearSim();
+  keep.forEach(addSource); showSimForm(); };
 $('plPanel').onclick = () => { showSimDetails(); };
 $('plClear').onclick = () => { clearSim(); hideSimPanel(); };
 
 $('simRun').onclick = async () => {
-  const ll = sim.src.getLatLng();
-  const body = {lat: ll.lat, lng: ll.lng, nuclide: $('simNuclide').value,
+  const pts = sim.srcs.map(m => m.getLatLng());
+  const body = {lat: pts[0].lat, lng: pts[0].lng, sources: pts.map(p => ({lat: p.lat, lng: p.lng})),
+                nuclide: $('simNuclide').value,
                 activity_bq: +$('simQ').value * +$('simUnit').value, release_hours: +$('simRel').value,
                 height_m: +$('simH').value, hours: Math.round(+$('simDays').value * 24), terrain: $('simTerrain').checked};
   $('simRun').disabled = true; $('simMsg').textContent = 'Starting…';
@@ -617,21 +624,24 @@ async function pollSim(id, started) {
 }
 
 async function showSimResult(m) {
-  const src = sim.src && sim.src.getLatLng();
   clearSim();
   sim.id = m.id; sim.meta = m; sim.placing = false; document.body.classList.remove('placing');
-  const s = m.spec;
-  sim.src = L.marker(src || [s.lat, s.lng], {title: 'Release source', icon: srcIcon()}).addTo(map);
+  const s = m.spec, srcs = s.sources && s.sources.length ? s.sources : [s];
+  srcs.forEach(x => addSource([x.lat, x.lng]));
   showSimDetails();
   $('simInfo').textContent = 'Loading the playback…';
   sim.pdata = await get(`/simulations/${m.id}/particles`);
   simRange(m);
   const peak = Math.max(...m.frames.map(f => f.max_usvh || 0));
-  $('simInfo').innerHTML = `${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq over ${(+s.release_hours).toFixed(1)} h, ` +
-    `from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; starts ${fmt(s.t0)}, ${Math.round(s.hours / 24)} days, ` +
+  const eng = m.engine || {};
+  $('simInfo').innerHTML = (srcs.length > 1
+      ? `${srcs.length} sources, ${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq in all, each over ${(+s.release_hours).toFixed(1)} h from ${s.height_m} m; `
+      : `${esc(s.nuclide.name)}, ${fmtNum(s.activity_bq)} Bq over ${(+s.release_hours).toFixed(1)} h, from ${s.height_m} m at ${s.lat.toFixed(2)}, ${s.lng.toFixed(2)}; `) +
+    `starts ${fmt(s.t0)}, ${Math.round(s.hours / 24)} days, ` +
     `${s.terrain === false ? 'flat ground' : 'with terrain'}. ` +
     `Largest added dose rate: <b>${fmtNum(peak)} µSv/h</b>` +
-    (peak < 0.05 ? ' (below natural background, 0.05–0.3 µSv/h).' : peak < 0.3 ? ' (within the range of natural background).' : ' (above natural background).');
+    (peak < 0.05 ? ' (below natural background, 0.05–0.3 µSv/h).' : peak < 0.3 ? ' (within the range of natural background).' : ' (above natural background).') +
+    (eng.name === 'eSE' ? ` <span class="meta">Computed on eSE: ${eng.entities} entities on ${eng.partitions} partitions, ${(+eng.seconds).toFixed(0)} s.</span>` : '');
   $('plFrame').max = m.frames.length - 1;
   // a range button for each length the run covers, and "all" for its whole length
   const days = Math.round(s.hours / 24);
@@ -640,7 +650,7 @@ async function showSimResult(m) {
   $('player').hidden = false; document.body.classList.add('simmode');
   drawSimLegend(); simPointsTable();
   // frame the plume as it is after three days (or at the end of a shorter run), then play it all
-  const k3 = Math.min(24, m.frames.length - 1), f3 = sim.pdata.frames[k3], pts = [[s.lat, s.lng]];
+  const k3 = Math.min(24, m.frames.length - 1), f3 = sim.pdata.frames[k3], pts = srcs.map(x => [x.lat, x.lng]);
   for (let i = 0; i < f3.length; i += 3) pts.push([f3[i], f3[i + 1]]);
   if (pts.length > 1) map.fitBounds(L.latLngBounds(pts).pad(0.15), {maxZoom: 7});
   sim.pos = 0; sim.k = 0; sim.start = 0;        // a new run plays from its start
