@@ -1,0 +1,12 @@
+Radiation Monitor
+Copyright 2026 Quanterall
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+Includes Leaflet 1.9.4 (apps/radmon/priv/www/vendor/leaflet), Copyright 2010-2023 Volodymyr
+Agafonkin, Copyright 2010-2011 CloudMade, under the BSD 2-Clause License
+(apps/radmon/priv/www/vendor/leaflet/LICENSE).
+
+The test fixtures (apps/radmon/test/fixtures) are slices of public data: ASNR Téléray
+(Licence Ouverte 2.0), STUK via the Finnish Meteorological Institute's open data (CC BY 4.0) and
+Safecast (CC0). The data sources the service reads, and their licences, are listed in README.md.

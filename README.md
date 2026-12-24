@@ -170,3 +170,8 @@ radmon_web / radmon_h_api / radmon_h_headers   cowboy
 - **More sources:** other national networks with licences that allow reuse.
 - **Notifications:** push `radmon_alerts:publish/3` to messengers and webhooks.
 - **Finer wind near the source** and **plume rise** for releases with heat.
+
+## Licence
+
+Apache License 2.0 ([LICENSE](LICENSE)); see [NOTICE](NOTICE) for the bundled Leaflet and the test data.
+Copyright 2026 Quanterall.

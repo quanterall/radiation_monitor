@@ -5,5 +5,5 @@
     {mod, {radmon_app, []}},
     {applications, [kernel, stdlib, crypto, inets, ssl, public_key, cowboy, pq, ese]},
     {env, []},
-    {licenses, ["Proprietary"]}
+    {licenses, ["Apache-2.0"]}
 ]}.
