@@ -24,6 +24,8 @@ html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.
 #top .meta{color:var(--muted);font-size:12px}
 #top select{font:inherit;font-size:12px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:1px 4px}
 #time{flex:1;min-width:160px}
+.fs-btn{display:block;width:30px;height:30px;line-height:30px;text-align:center;font-size:18px;background:#fff;color:#333;text-decoration:none;cursor:pointer}
+.fs-btn:hover{background:#f4f4f4}
 #layers label{margin-right:8px;font-size:12px;white-space:nowrap}
 #detail{right:10px;bottom:24px;width:min(380px,calc(100% - 40px));display:none}
 #detail h2{font-size:15px;margin:0 0 4px}
@@ -114,7 +116,7 @@ svg text{fill:var(--muted);font-size:10px}
     </select></label>
   </span>
   <label class="meta">view <select id="view"><option value="europe">Europe</option><option value="hemi">Northern Hemisphere</option></select></label>
-  <label class="meta">map <select id="basemap"><option value="map">streets</option><option value="sat">satellite</option><option value="today">satellite + clouds</option></select></label>
+  <label class="meta">map <select id="basemap"><option value="sat">satellite</option><option value="map">streets</option><option value="today">satellite + clouds</option></select></label>
   <button id="simBtn" class="btn" type="button">Simulate release</button>
   <span id="status" class="meta"></span>
 </div>
@@ -235,12 +237,36 @@ function setBasemap(k) {
   try { localStorage.setItem('radmon.basemap', k); } catch (e) {}
   const sel = document.getElementById('basemap'); if (sel) sel.value = k;
 }
+// Full screen: the whole page (map and panels), back with the same button or Esc. Hidden where
+// the browser or the embedding page does not allow it.
+const fsCtl = L.Control.extend({
+  options: {position: 'topleft'},
+  onAdd() {
+    const b = L.DomUtil.create('a', 'leaflet-bar fs-btn');
+    b.href = '#'; b.role = 'button'; b.title = 'Full screen'; b.setAttribute('aria-label', 'Full screen'); b.textContent = '⛶';
+    L.DomEvent.on(b, 'click', e => {
+      L.DomEvent.preventDefault(e); L.DomEvent.stopPropagation(e);
+      if (document.fullscreenElement) document.exitFullscreen();
+      else document.documentElement.requestFullscreen().catch(() => {});
+    });
+    document.addEventListener('fullscreenchange', () => {
+      const on = !!document.fullscreenElement;
+      b.textContent = on ? '✕' : '⛶'; b.title = on ? 'Exit full screen' : 'Full screen';
+      b.setAttribute('aria-label', b.title);
+      setTimeout(() => map.invalidateSize(), 100);
+    });
+    return b;
+  }
+});
+if (document.fullscreenEnabled) map.addControl(new fsCtl());
+
 // View: Europe as usual, or the whole Northern Hemisphere (where the wind data reaches).
 document.getElementById('view').onchange = e => {
   if (e.target.value === 'hemi') map.fitBounds([[5, -170], [80, 175]]);
   else map.setView([42, 20], 4);
 };
-setBasemap(qs.get('basemap') || (() => { try { return localStorage.getItem('radmon.basemap'); } catch (e) { return null; } })() || 'map');
+// satellite by default; a viewer's own choice is remembered
+setBasemap(qs.get('basemap') || (() => { try { return localStorage.getItem('radmon.basemap'); } catch (e) { return null; } })() || 'sat');
 document.getElementById('basemap').onchange = e => setBasemap(e.target.value);
 
 const layers = {stations: L.layerGroup(), wind: L.layerGroup(), points: L.layerGroup(), plume: L.layerGroup()};

@@ -16,6 +16,8 @@
     f.src = base + '/embed.html?' + q.toString();
     f.title = 'Radiation monitor map';
     f.loading = 'lazy';
+    f.allow = 'fullscreen';
+    f.allowFullscreen = true;
     f.style.cssText = 'border:0;width:100%;height:100%;min-height:320px;display:block';
     el.appendChild(f);
     el.setAttribute('data-radmon-ready', '');
