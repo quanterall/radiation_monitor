@@ -11,6 +11,10 @@ Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
   release simulations with one entity per source.
 - **cowboy** for HTTP, **Leaflet** (self-hosted) for the map.
 
+**This is a non-commercial project, under the terms of the
+[Charter of the FVLLMP federation](https://github.com/quanterall/fvllmp/blob/main/docs/charter/CHARTER.md)**:
+peaceful, non-military use only, and no work meant to harm people, other living beings or the environment.
+
 ## What it does
 
 1. **Collects dose rates** from public sources, each polled on its own interval:
@@ -177,3 +181,6 @@ radmon_web / radmon_h_api / radmon_h_headers   cowboy
 
 Apache License 2.0 ([LICENSE](LICENSE)); see [NOTICE](NOTICE) for the bundled Leaflet and the test data.
 Copyright 2026 Quanterall.
+
+The project is non-commercial and is run under the terms of the
+[Charter of the FVLLMP federation](https://github.com/quanterall/fvllmp/blob/main/docs/charter/CHARTER.md).
