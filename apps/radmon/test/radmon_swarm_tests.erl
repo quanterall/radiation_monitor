@@ -6,7 +6,7 @@
 -define(S, 1_000_000_000).
 
 alert_path_test_() ->
-    {setup, fun setup/0, fun cleanup/1, fun(_) -> [fun alert_once/0] end}.
+    {setup, fun setup/0, fun cleanup/1, fun(_) -> [fun alert_once/0, {timeout, 60, fun realert/0}] end}.
 
 setup() ->
     [application:set_env(ese, K, V) || {K, V} <- [{entity, radmon_point_entity},
@@ -39,6 +39,29 @@ alert_once() ->
     Status = gen_server:call(ese:whereis(<<"p1">>), status),
     ?assertMatch(#{lifecycle := degraded}, Status),
     ?assertMatch([#{id := <<"p1">>, level := elevated}], radmon_alerts:recent(10)).
+
+%% Falls and rises again: off the current list at once, re-alerted after the cooldown, once.
+realert() ->
+    ?assertMatch([#{level := elevated}], radmon_alerts:current()),
+    dose(0.4),                            %% still raised, lower: listed as it is now
+    ?assertMatch([#{id := <<"p1">>, level := low, max := 0.4}], radmon_alerts:current()),
+    dose(0.1),
+    ?assertEqual([], radmon_alerts:current()),
+    ?assertMatch([#{level := elevated, max := 0.8}], radmon_alerts:recent(10)),
+    dose(0.8),                            %% within the cooldown: listed, not published again
+    ?assertEqual(1, length(radmon_alerts:recent(10))),
+    ?assertMatch([#{level := elevated}], radmon_alerts:current()),
+    {ok, _} = ese_clock:step(6 * 60),     %% it still holds when the cooldown ends
+    ?assertEqual(2, length(radmon_alerts:recent(10))),
+    ?assertMatch([_], radmon_alerts:current()),
+    {ok, _} = ese_clock:step(7 * 60),     %% never fell: no reminder
+    ?assertEqual(2, length(radmon_alerts:recent(10))).
+
+%% The station's new level, seen by the point at its next hour.
+dose(U) ->
+    [{K, S}] = ets:lookup(radmon_stations, <<"S">>),
+    ets:insert(radmon_stations, {K, S#{usv_h := U, baseline := U}}),
+    {ok, _} = ese_clock:step(61).
 
 rules_test() ->
     P = radmon_alert_rules:default_policy(),

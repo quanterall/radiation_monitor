@@ -58,6 +58,8 @@ route(<<"GET">>, [<<"forecasts">>, Id], Req) ->
         not_found -> reply(404, #{error => not_found}, Req)
     end;
 route(<<"GET">>, [<<"alerts">>], Req) ->
+    reply(200, radmon_alerts:current(), Req);
+route(<<"GET">>, [<<"alerts">>, <<"history">>], Req) ->
     reply(200, radmon_alerts:recent(200), Req);
 route(<<"GET">>, [<<"regions">>], Req) ->
     reply(200, [region(R) || R <- radmon_swarm:regions()], Req);

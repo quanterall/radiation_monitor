@@ -13,7 +13,8 @@
 %%%   DELETE /api/points/:id                                          (admin token)
 %%%   GET  /api/forecasts           every point's forecast
 %%%   GET  /api/forecasts/:id       one point's forecast
-%%%   GET  /api/alerts              points whose forecast reaches "low" or carries plume
+%%%   GET  /api/alerts              alerts that still hold: the point's forecast is "low" or above now
+%%%   GET  /api/alerts/history      the latest 200 published alerts, as published
 %%%   GET  /api/nuclides            nuclides a simulation can release
 %%%   POST /api/simulations         {"lat","lng","nuclide","activity_bq","release_hours","height_m","hours"}
 %%%   GET  /api/simulations[/:id]   runs, or one run's summary and per-point series

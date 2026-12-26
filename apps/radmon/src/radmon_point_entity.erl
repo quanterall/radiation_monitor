@@ -7,8 +7,10 @@
 %%% plume reaching it (warning); any of them makes the point degraded.
 %%%
 %%% Its one actuation is publish_alert. Its procedure "alert-on-forecast" proposes one when the
-%%% forecast's level rises above the last alert's; eSE's Safety Validator decides it with
-%%% radmon_alert_rules (minimum level, no repeat within the cooldown), so alerts cannot storm.
+%%% forecast's level rises above the standing one: the last alert's, lowered whenever the forecast
+%%% falls below it, so a later rise alerts again. eSE's Safety Validator decides it with
+%%% radmon_alert_rules (minimum level, no repeat within the cooldown), so alerts cannot storm; a
+%%% rise within the cooldown waits for its end and is proposed then, if it still holds.
 -module(radmon_point_entity).
 -behaviour(ese_entity).
 
@@ -23,7 +25,7 @@
 init(Spec) ->
     {ok, #{point => maps:with([id, name, lat, lng, created], Spec),
            key => undefined, peak => #{level => none, max => 0.0, t => 0}, plume => false,
-           last_alert => #{level => none, sim_ns => 0}, alerts => 0, rejected => null}}.
+           last_alert => #{level => none, sim_ns => 0}, standing => none, alerts => 0, rejected => null}}.
 
 telemetry(_Sample, D) -> D.
 
@@ -48,12 +50,13 @@ validator_route() -> entity.
 start_action(#{decision := approved}, publish_alert, Payload, #{id := Id, sim_ns := Now},
              #{point := Pt, alerts := N} = D) ->
     radmon_alerts:publish(Now, Id, maps:merge(maps:with([name, lat, lng], Pt), Payload)),
-    D#{last_alert := #{level => maps:get(level, Payload), sim_ns => Now}, alerts := N + 1};
+    L = maps:get(level, Payload),
+    D#{last_alert := #{level => L, sim_ns => Now}, standing := L, alerts := N + 1};
 start_action(_, _, _, _, D) -> D.
 
 hold(D) -> D.
 
-advance(#{}, ToNs, #{point := Pt, key := Key} = D) ->
+advance(#{}, ToNs, #{point := Pt, key := Key, standing := St} = D) ->
     Meta = radmon_plume:meta(),
     Hour = (ToNs div 1_000_000_000) div 3600,
     New = {case Meta of undefined -> 0; _ -> maps:get(version, Meta) end, Hour},
@@ -62,13 +65,16 @@ advance(#{}, ToNs, #{point := Pt, key := Key} = D) ->
         false ->
             Fc = radmon_forecast:compute(Pt, Meta),
             ets:insert(radmon_forecasts, {maps:get(id, Pt), Fc}),
-            {ok, D#{key := New, peak := maps:get(peak, Fc), plume := maps:get(affected_by, Fc) =/= []}}
+            #{level := L} = Peak = maps:get(peak, Fc),
+            {ok, D#{key := New, peak := Peak, plume := maps:get(affected_by, Fc) =/= [],
+                    standing := lower(L, St)}}
     end.
 
-step_actions(#{lifecycle := Lc, id := Id, version := Ver},
-             #{peak := #{level := L, max := M, t := T}, last_alert := #{level := Last}})
+step_actions(#{lifecycle := Lc, id := Id, version := Ver, sim_ns := Now},
+             #{peak := #{level := L, max := M, t := T}, last_alert := Last, standing := St})
   when Lc =/= safe_hold ->
-    case rank(L) > rank(Last) of
+    case rank(L) > rank(St)
+         andalso not radmon_alert_rules:repeat(L, Last, Now, ese_safety:policy()) of
         true ->
             Key = iolist_to_binary(["alert/", Id, "/", atom_to_binary(L), "/", integer_to_binary(Ver)]),
             [#{procedure => <<"alert-on-forecast">>, version => 1, key => Key, type => publish_alert,
@@ -121,6 +127,8 @@ incident_rules(#{n := N, degraded := Dg} = Agg) ->
                                    [Dg, N, float(maps:get(max_usv, Agg, 0.0)),
                                     maps:get(plume_points, Agg, 0)]));
 incident_rules(_) -> <<"points with raised forecasts">>.
+
+lower(A, B) -> case rank(A) < rank(B) of true -> A; false -> B end.
 
 rank(L) -> rank(L, ?LEVELS, 0).
 rank(L, [L | _], I) -> I;

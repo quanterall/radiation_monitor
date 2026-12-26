@@ -39,11 +39,16 @@ map finds its API beside itself.
 
 ## Alerts
 
-`GET /api/alerts` returns published alerts, newest first: `id`, `name`, `lat`, `lng`, `level` (`low`, `elevated`,
-`high`, `critical`: above 0.3, 0.5, 1 and 10 µSv/h), `max` (µSv/h), `peak_t` and `at` (Unix seconds). An alert means a
-forecast point's 48-hour forecast reaches "low" or a plume reaches it, at most once per point and level in 6 hours.
-Poll it every 60 s and show alerts newer than the last `at`. Always state that it is a forecast from public data,
-not an official warning, and that official information comes from national authorities.
+`GET /api/alerts` returns the alerts that still hold, newest first: `id` (the forecast point's), `name`, `lat`, `lng`,
+`level` (`low`, `elevated`, `high`, `critical`: above 0.3, 0.5, 1 and 10 µSv/h), `max` (µSv/h), `peak_t` and `at` (Unix
+seconds). `level`, `max` and `peak_t` follow the current forecast; `at` is when the alert was published. A point leaves
+the list when its 48-hour forecast falls below "low". `GET /api/alerts/history` returns the latest 200 as published.
+The same or a lower level isn't published again for a point within 6 hours. Both lists are empty after a restart, and
+levels that are still raised are published again.
+
+To show the present state, poll `/api/alerts` every 60 s. To notify, poll `/api/alerts/history` and treat (`id`, `at`)
+as an alert's identity. Always state that it is a forecast from public data, not an official warning, and that official
+information comes from national authorities.
 
 ## Security
 

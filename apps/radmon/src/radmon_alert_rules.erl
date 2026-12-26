@@ -5,7 +5,7 @@
 -module(radmon_alert_rules).
 -behaviour(ese_rules).
 
--export([default_policy/0, schema/2, checks/4, violations/0]).
+-export([default_policy/0, schema/2, checks/4, violations/0, repeat/4]).
 
 default_policy() ->
     #{version => <<"radmon-alerts-1">>, min_level => low, cooldown_s => 6 * 3600}.
@@ -15,11 +15,15 @@ schema(#{type := publish_alert, payload := #{level := L, max := M}, deadline_sim
     {ok, L};
 schema(_, _) -> {error, [malformed]}.
 
-checks(_Req, #{sim_ns := Now, last_alert := #{level := Last, sim_ns := At}}, L, P) ->
+checks(_Req, #{sim_ns := Now, last_alert := #{level := Last} = LastAlert}, L, P) ->
     R = radmon_point_entity:rank(L),
-    Cool = Now - At < maps:get(cooldown_s, P) * 1_000_000_000,
     {[C || {C, true} <- [{below_min_level, R < radmon_point_entity:rank(maps:get(min_level, P))},
-                         {repeat, R =< radmon_point_entity:rank(Last) andalso Cool}]],
+                         {repeat, repeat(L, LastAlert, Now, P)}]],
      #{level => L, last_level => Last}}.
+
+%% The point asks this too, so that it doesn't propose what would be refused.
+repeat(L, #{level := Last, sim_ns := At}, Now, P) ->
+    radmon_point_entity:rank(L) =< radmon_point_entity:rank(Last)
+        andalso Now - At < maps:get(cooldown_s, P) * 1_000_000_000.
 
 violations() -> [malformed].

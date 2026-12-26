@@ -35,7 +35,8 @@ Erlang/OTP 27, one OTP application (`radmon`), on Quanterall's stack:
    corroborated, on a 5-member wind ensemble (mean and min–max band).
 5. **Alerts through eSE:** a point whose forecast reaches "low" or above, or that a plume reaches, becomes degraded.
    Its procedure `alert-on-forecast` proposes `publish_alert` when the level rises, and eSE's Safety Validator
-   decides it with `radmon_alert_rules`: a minimum level, no repeat at the same or a lower level within 6 h.
+   decides it with `radmon_alert_rules`: a minimum level, no repeat at the same or a lower level within 6 h. When
+   the forecast falls, the point is re-armed, so a later rise alerts again.
 6. **Shows it on a map:** stations coloured by dose rate, animated wind (by speed or temperature, Europe or the
    whole hemisphere), forecast points, satellite or street basemaps, full screen; embeddable in any page.
 
@@ -115,7 +116,8 @@ API: see [docs/embedding.md](docs/embedding.md).
 | `GET /api/plume` | current plume sources and model run |
 | `GET /api/points`, `POST /api/points` `{"name","lat","lng"}`, `DELETE /api/points/:id` | the selected points (writes need `Authorization: Bearer $RADMON_ADMIN_TOKEN`) |
 | `GET /api/forecasts`, `/api/forecasts/:id` | hourly `mean/min/max/base/rain/plume`, `peak`, `affected_by` |
-| `GET /api/alerts` | alerts published through eSE's Safety Validator (latest 200) |
+| `GET /api/alerts` | alerts that still hold, with the forecast's level and peak of now |
+| `GET /api/alerts/history` | the latest 200 alerts published through eSE's Safety Validator, as published |
 | `GET /api/regions` | each regional eSE cluster manager's latest aggregate and incident |
 | `GET /api/nuclides` | nuclides a simulation can release |
 | `POST /api/simulations` | start a run: `lat`, `lng` or `sources`, `nuclide`, `activity_bq`, `release_hours`, `height_m`, `hours`, `terrain` |
